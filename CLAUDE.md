@@ -1,44 +1,63 @@
 # WebGPU Transcribe — notas para agentes
 
-Aplicação de **arquivo único** (`index.html`): HTML + CSS + um módulo ES inline. Sem build, sem bundler, sem framework, sem dependência local. A única dependência é `@huggingface/transformers@3.7.6` pinada via CDN (jsdelivr). Manter assim — a portabilidade de "abrir e funciona" é requisito, não acidente.
+Aplicação de **arquivo único** (`index.html`): HTML + CSS + um módulo ES inline. Sem build, sem bundler, sem framework, sem dependência local. A única dependência é `@huggingface/transformers@3.7.6` pinada via CDN (jsdelivr). Manter assim, porque "abrir e funciona" é requisito, não acidente.
 
 ## Arquitetura
 
-Fluxo: decodifica áudio para PCM 16 kHz mono (`decode`) → diarização local opcional (`diarize`, pyannote-segmentation-3.0) → ASR local (`localTranscribe`) **ou** remoto (`remoteTranscribe`) → `buildTurns` casa palavra→locutor pelo ponto médio do timestamp → `render` + exports (TXT/SRT/VTT/JSON).
+Assistente de 5 passos (Modelo, Configurações, Arquivos, Estimativa, Confirmação) sobre um pipeline de duas passagens: **diarizar** e depois **transcrever**, com o casamento palavra→locutor no fim. É a mesma forma do WhisperX.
 
-- A diarização roda **sempre no navegador**, mesmo com ASR remoto. O pyannote carrega sem `device` (CPU/WASM) de propósito — WebGPU para esse modelo não foi validado.
-- Motor remoto fala `POST /audio/transcriptions` estilo OpenAI. Azure é o caso especial: URL `{endpoint}/openai/deployments/{dep}/audio/transcriptions?api-version=…` e header `api-key` em vez de `Authorization: Bearer`. O default de api-version é `2025-01-01-preview` de propósito: as GA datadas (2024-06-01, 2024-10-21) não aceitam `timestamp_granularities` nem retornam `words` (verificado nos specs oficiais em ago/2026).
-- A saída do pyannote é um powerset de 7 classes: id 0 = `NO_SPEAKER` e ids 4–6 = pares sobrepostos (`SPEAKERS_1_AND_2`…). `diarize()` mantém só `SPEAKER_\d+`; palavra que cai em silêncio/sobreposição vai para o segmento de locutor único mais próximo em `buildTurns`.
-- Configurações (incl. chaves BYOK, uma por provedor) persistem em `localStorage` (`webgpu-transcribe.settings`). Chave nunca vai para o repositório nem para outro endpoint que não o configurado.
-- **Estimador de tempo**: vazão real (s de áudio / s de parede) aprendida por configuração em `localStorage` (`webgpu-transcribe.rates`, média com histórico). Alimenta a estimativa pré-execução (`showReady`) e o "faltam ~X" durante ASR/diarização. A medição exclui download/compilação de modelo de propósito.
-- **Entrada por URL** (`loadUrl`): fetch direto, só funciona com CORS do lado da mídia. YouTube é bloqueado com aviso — exigiria backend; decisão registrada como "fica para depois".
+Três motores:
+- `local` — Whisper via transformers.js em WebGPU/WASM.
+- `remote` — `POST /audio/transcriptions` estilo OpenAI. Azure é o caso especial: URL `{endpoint}/openai/deployments/{dep}/audio/transcriptions?api-version=…` e header `api-key` no lugar de `Authorization: Bearer`.
+- `whisperx` — Replicate (Files API → predictions → polling). Devolve segmentos já com locutor, então pula a diarização local.
 
-## Decisões que não são óbvias
+Nos motores `local` e `remote` a diarização roda **sempre no navegador**.
 
-- **Encoder fp32, decoder q4 (WebGPU) / q8 (WASM)** — estabilidade numérica no encoder, memória/velocidade no decoder.
-- **Barra de download agrega todos os arquivos em voo** num `Map` (`onProgress`) — sem isso cada arquivo sobrescreve o anterior e a barra pula de 90% para 0%.
-- **Progresso da transcrição local ancorado em tempo de áudio**: `on_finalize` é o piso garantido por janela. O avanço real da janela no transformers.js é `chunk − 2×stride` = 20 s (o stride escalar vale dos dois lados — `STEP_S` reflete isso). Com `return_timestamps:'word'` o modelo não emite tokens de timestamp, então `on_chunk_start` nunca dispara; o contador de tokens dá movimento dentro da janela (limitado a 95% dela).
-- **Remoto**: arquivo original vai direto se ≤ 24 MB; senão o PCM é fatiado em WAV de ~600 s cortado no ponto mais silencioso (menor energia RMS em t±20 s, `quietestNear`) para não partir palavra. A codificação WAV é adiada até o envio (`make()`).
-- **Fallbacks do remoto em cascata**: `verbose_json` + `timestamp_granularities=word` quando o modelo aparenta suportar; 400 → repete sem timestamps; arquivo original recusado (400/413/415/422) → replaneja como WAV fatiado **e re-deriva `wantWords`** — um 400 causado pelo arquivo não pode desligar timestamps para sempre (a OpenAI usa 400 tanto para formato de arquivo quanto para response_format). `gpt-4o-transcribe*` já entra sem verbose_json.
-- **Sem timestamps → sem diarização**: vira um turno único com aviso, não erro.
-- `requestAnimationFrame` antes do forward do pyannote deixa a barra pintar antes de a thread travar.
-- **Concorrência**: flag `running` guarda `decode`, `loadUrl` e `$('run')`; os controles de entrada (incluindo o input `#url`, não só o botão) são desabilitados durante a execução, e iniciar um run com gravação em curso é recusado — sem isso, um segundo áudio trocaria o buffer global no meio do pipeline e as closures de `planWavPieces` fatiariam o áudio errado.
-- `log()` faz `append` de um nó, nunca `innerHTML +=`: o `#log` é live region (`role="log"`) e reatribuir innerHTML faria o leitor de tela reanunciar o histórico inteiro.
+## Diarização (a parte que mais importa)
+
+`diarize()` faz segmentação janelada → embedding por trecho → clusterização.
+
+- **Janela de 10s** porque é o tamanho de treino do pyannote. Passar o áudio inteiro num forward só custava **4,8 GB em 37,5 min** e matava a aba (WASM do navegador tem teto de 4 GB). Com janelas o pico medido é **364 MB**, em 25s.
+- A saída do pyannote é um powerset de 7 classes: id 0 = `NO_SPEAKER`, ids 4–6 = pares sobrepostos (`SPEAKERS_1_AND_2`…). Só `SPEAKER_\d+` é locutor real, o resto é descartado.
+- Rótulos do pyannote são **locais a cada janela**, então identidade global vem de `wespeaker-voxceleb-resnet34-LM` (um embedding L2-normalizado por trecho ≥ 0,7s, recortando no máximo 3s do centro) e de `agrupar()`, aglomerativa average-linkage (UPGMA via Lance-Williams, O(n²)) com distância cosseno.
+- **Modo automático**: corta em 0,5, mantém só grupos com ≥ 4% da fala (mínimo 6s) e reatribui todos ao centróide mais próximo. As distâncias das últimas fusões não têm salto claro (0,77 → 0,98 no áudio de teste), então detectar o número de locutores pelo limiar sozinho não funciona — daí a regra de proporção de fala.
+- Trechos curtos demais para embedding herdam o locutor do vizinho mais próximo no tempo.
+- `yield_()` a cada poucas janelas devolve a thread para a UI pintar.
+
+Validado num áudio real de reunião de 37,5 min: 2 locutores em 44%/40%, igual em automático e com `nspk=2`.
+
+## Outras decisões que não são óbvias
+
+- **Encoder fp32, decoder q4 (WebGPU) / q8 (WASM)** — estabilidade numérica no encoder, memória e velocidade no decoder.
+- **Barra de download agrega todos os arquivos em voo** num `Map` (`onProgress`), senão cada arquivo sobrescreve o anterior e a barra pula de 90% para 0%.
+- **Progresso da transcrição local** ancorado em `on_finalize`. O avanço real da janela é `chunk − 2×stride` = 20s, porque o stride escalar vale dos dois lados. Com `return_timestamps:'word'` o modelo não emite tokens de timestamp, então `on_chunk_start` nunca dispara.
+- **Remoto**: arquivo original vai direto se ≤ 24 MB, senão o PCM é fatiado em WAV de ~600s cortado no ponto mais silencioso (`quietestNear`), com a codificação adiada até o envio.
+- **Fallbacks do remoto em cascata**: 400 → repete sem `verbose_json`; arquivo recusado (400/413/415/422) → replaneja como WAV **e re-deriva `wantWords`**, porque a OpenAI usa 400 tanto para formato de arquivo quanto para `response_format`.
+- **Azure**: default `2025-01-01-preview`, com migração de versões GA datadas gravadas no `localStorage`, que não devolvem `words`.
+- **Estimativa**: vazão real por configuração aprendida em `localStorage` (`webgpu-transcribe.rates`), com chutes iniciais em `RATE_PADRAO` (o de diarização vem de medição). A medição exclui download e compilação de modelo.
+- **Concorrência**: flag `running` guarda `decode`, `loadUrl` e o botão de execução; iniciar com gravação em curso é recusado.
+- `log()` faz `append` de nó, nunca `innerHTML +=`, porque `#log` é live region.
+
+## Não verificado
+
+A Replicate pode não aceitar chamada direta de navegador (CORS). O código segue o contrato documentado, mas isso não foi testado contra o serviço. O erro de rede em `friendly()` orienta o usuário a usar proxy.
 
 ## Convenções
 
-- UI, comentários e mensagens de log em **pt-BR**.
-- Toda interpolação em `innerHTML` passa por `esc()` (`&`, `<`, `"`). `log()` já escapa internamente.
-- IDs do DOM acessados via `$()`. Estado de configuração vive em `S`; campos de texto capturam a cada `input`, então `S` está sempre atual.
+- UI, comentários e mensagens em **pt-BR**. Sem travessão nos textos de interface.
+- Toda interpolação em `innerHTML` passa por `esc()`.
+- Estado de configuração vive em `S`, persistido em `webgpu-transcribe.settings`; `cfg()` devolve o retrato usado pela execução.
 
 ## Teste manual mínimo
 
-Servir com `python -m http.server` (em `file://` quebram cache de modelos e microfone). Checklist:
+Servir com `python -m http.server`. Checklist:
 
-1. Upload, drag-and-drop e gravação de microfone geram "Pronto para transcrever".
-2. Motor local em WebGPU e em WASM; troca de modelo recarrega, repetição não.
-3. Motor remoto contra um servidor local compatível (ex.: speaches) sem chave.
-4. Diarização ligada/desligada; renomear locutor clicando no nome; os 4 exports.
-5. Máquina sem WebGPU: badge de aviso e opção desabilitada, WASM selecionado.
-6. URL direta (com CORS) baixa com %; URL de YouTube gera aviso, não erro. Após uma execução, "Pronto para transcrever" passa a mostrar estimativa de tempo.
-7. Durante uma execução, arrastar arquivo / Enter no campo de URL / gravar não interferem na barra nem trocam o áudio; arquivo que não decodifica desabilita o Transcrever em vez de deixar o áudio anterior ativo.
+1. Os 5 passos avançam e voltam, e a validação barra a passagem quando falta chave, endpoint ou áudio.
+2. Motor local em WebGPU e em WASM; trocar de modelo recarrega, repetir não.
+3. Motor de API contra um servidor local compatível sem chave.
+4. Diarização ligada com `nspk=0` e com `nspk=2` num áudio de duas pessoas; renomear locutor; os 4 exports.
+5. Áudio longo (30 min ou mais): a aba não trava e a barra progride nas duas etapas.
+6. Máquina sem WebGPU: aviso no passo 2 e opção desabilitada.
+7. Durante uma execução, arrastar arquivo, Enter no campo de URL e gravar não interferem.
+
+Para medir a diarização fora do navegador, extraia o PCM com `ffmpeg -i entrada -ac 1 -ar 16000 -f f32le pcm.raw` e rode a função `agrupar()` contra ela em Node com o mesmo janelamento.

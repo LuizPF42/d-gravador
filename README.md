@@ -1,62 +1,63 @@
 # WebGPU Transcribe
 
-Transcrição de áudio com identificação de locutores (diarização) em um único `index.html`. Dois motores:
+Transcrição de áudio com diarização (quem disse o quê) em um único `index.html`. Sem build, sem servidor, sem dependência instalada. A interface é um assistente de 5 passos: Modelo, Configurações, Arquivos, Estimativa, Confirmação.
 
-- **Navegador (offline)** — Whisper roda localmente via [transformers.js](https://github.com/huggingface/transformers.js) com WebGPU (ou WASM como fallback). Os modelos são baixados do HuggingFace na primeira execução e ficam no cache do navegador; depois disso funciona sem internet. Nenhum áudio sai da máquina.
-- **API externa (BYOK)** — o áudio é enviado a um endpoint `POST /audio/transcriptions` compatível com a API da OpenAI, com a sua chave. Suporta OpenAI, Groq, Azure OpenAI e servidores locais compatíveis.
+## Três motores
 
-A diarização (pyannote-segmentation-3.0) roda **sempre no navegador**, mesmo com ASR remoto — os timestamps de palavra da API são casados com os segmentos de locutor localmente.
+| Motor | Onde roda | Áudio sai da máquina | Custo |
+|---|---|---|---|
+| **Navegador** | Whisper + pyannote via [transformers.js](https://github.com/huggingface/transformers.js) em WebGPU (WASM como reserva) | Não | R$ 0 |
+| **API (BYOK)** | Transcrição em OpenAI / Groq / Azure OpenAI / servidor compatível. **Diarização continua local.** | Sim | ~US$ 0,0007 a 0,006 por minuto |
+| **WhisperX** | Transcrição e diarização juntas em GPU na Replicate | Sim | ~US$ 0,0058 por minuto + cold start |
+
+No motor Navegador os modelos são baixados uma vez do HuggingFace e ficam no cache do navegador, então depois disso funciona sem internet.
 
 ## Como usar
 
-Sirva a pasta por um servidor local (necessário para microfone e cache de modelos — `file://` não funciona bem):
+Sirva a pasta por um servidor local, porque `file://` quebra o cache de modelos e o microfone:
 
 ```bash
 python -m http.server 8080
 ```
 
-Abra `http://localhost:8080`, escolha o motor, carregue um arquivo (ou arraste para a página, grave do microfone, ou cole uma **URL direta** de áudio/vídeo) e clique em **Transcrever + Diarizar**.
+Abra `http://localhost:8080` e siga os passos. Entrada por arquivo, arrastar e soltar, microfone ou URL direta. Saída em turnos por locutor na tela, com exportação em TXT, SRT, VTT e JSON. Clicar no nome do locutor renomeia.
 
-- **Estimativa de tempo**: o app aprende a velocidade real de cada configuração (modelo+backend, ou provedor de API) a cada execução e passa a mostrar a estimativa antes de rodar e o tempo restante durante a transcrição.
-- **URL direta** funciona quando o servidor da mídia permite CORS (comum em CDNs de podcast). **YouTube não é suportado** — o YouTube não entrega áudio a páginas de navegador; baixe com `yt-dlp -x "URL"` e carregue o arquivo. Suporte direto exigiria um servidor/proxy.
+## Diarização
 
-Não há build, dependências nem chave embutida. A única dependência externa é o `@huggingface/transformers@3.7.6` via CDN.
+Roda sempre no navegador nos motores Navegador e API, em três etapas:
 
-## Motor navegador
+1. **Detecção de fala** com `pyannote-segmentation-3.0` em janelas de 10 segundos, que é o tamanho em que o modelo foi treinado.
+2. **Identificação de voz** com `wespeaker-voxceleb-resnet34-LM`, um embedding por trecho de fala.
+3. **Agrupamento** aglomerativo (average linkage, distância cosseno) dos embeddings.
 
-| Modelo | Tamanho | Observação |
-|---|---|---|
-| whisper-tiny | ~80 MB | mais rápido |
-| whisper-base | ~150 MB | equilíbrio (padrão) |
-| whisper-small | ~500 MB | melhor para PT |
-| large-v3-turbo | ~1.5 GB | melhor qualidade |
+O campo **número de falantes** aceita 0 para descobrir sozinho. No modo automático o app corta o agrupamento fino, mantém só os grupos com pelo menos 4% da fala e reatribui todo mundo ao centróide mais próximo, o que descarta fragmentos espúrios.
 
-WebGPU exige navegador com suporte (Chrome/Edge atuais; a página verifica e cai para WASM sozinha).
+Medido numa reunião real de 37,5 minutos: **25 segundos e 364 MB de pico**, encontrando os 2 falantes corretos tanto em automático quanto com o número informado.
 
-## Motor API externa (BYOK)
+> Versões anteriores passavam o áudio inteiro num único forward do pyannote. Isso pedia 4,8 GB em 37 minutos de áudio e travava a aba, porque o WASM do navegador tem teto de 4 GB. Se você vier de uma versão antiga, é esse o bug corrigido.
 
-| Provedor | Campos | Modelos sugeridos |
-|---|---|---|
-| OpenAI | API key, modelo | `whisper-1` (com timestamps → diarização), `gpt-4o-transcribe` (sem timestamps de palavra) |
-| Groq | API key, modelo | `whisper-large-v3-turbo`, `whisper-large-v3` |
-| Azure OpenAI | endpoint, deployment, api-version, API key | deployment de `whisper` |
-| OpenAI-compatível | URL base, modelo, chave opcional | [speaches](https://github.com/speaches-ai/speaches), faster-whisper-server, LocalAI, whisper.cpp server |
+## Estimativa de tempo e custo
 
-Notas:
+O app mede a velocidade real de cada configuração a cada execução e guarda no navegador. A partir da segunda vez a estimativa do passo 4 usa a sua velocidade medida em vez de um chute, e durante a execução mostra quanto falta.
 
-- A chave fica no `localStorage` deste navegador e é enviada apenas ao endpoint configurado. No modo API, o **áudio é enviado ao provedor** — considere isso para material sensível.
-- Arquivos que cabem no limite do provedor (~25 MB) são enviados como estão; maiores são fatiados em WAV 16 kHz mono de ~10 min, com corte no ponto mais silencioso perto da fronteira.
-- Diarização com ASR remoto precisa de um modelo que retorne timestamps de palavra (`verbose_json`): `whisper-1`, os Whisper do Groq e a maioria dos servidores locais. `gpt-4o-transcribe` devolve só texto — a transcrição funciona, a separação por locutor não.
-- **Ollama não expõe transcrição de áudio.** Para um endpoint local, use speaches/faster-whisper-server ao lado dele.
-- Azure OpenAI: use uma api-version com suporte a `timestamp_granularities` — o padrão do app é `2025-01-01-preview`. As GA datadas (2024-06-01, 2024-10-21) não retornam timestamps de palavra, o que degrada a diarização para o nível de segmento.
+Os preços por minuto são valores de tabela dos provedores, conferidos manualmente e sujeitos a desatualizar. Em configurações avançadas dá para corrigir o preço e a cotação do dólar.
 
-## Saídas
+## Notas por provedor
 
-Turnos por locutor na tela (clique no nome do locutor para renomear), e exportação em **TXT**, **SRT**, **VTT** e **JSON** (com timestamps e locutores).
+- **OpenAI**: `whisper-1` devolve timestamps por palavra e permite diarização. `gpt-4o-transcribe` e `gpt-4o-mini-transcribe` só devolvem texto corrido, então a separação de falantes não funciona com eles.
+- **Groq**: opção mais barata, devolve timestamps por palavra.
+- **Azure OpenAI**: use uma api-version preview. As GA datadas (2024-06-01, 2024-10-21) não aceitam `timestamp_granularities` nem devolvem `words`, o que degrada a diarização.
+- **Servidor compatível**: qualquer um que exponha `POST /audio/transcriptions` no formato da OpenAI (speaches, faster-whisper-server, LocalAI, whisper.cpp server). O Ollama não faz transcrição de áudio.
+- **WhisperX na Replicate**: exige token da Replicate e token do HuggingFace, com os termos de `pyannote/speaker-diarization-3.1` e `pyannote/segmentation-3.0` aceitos na sua conta. **Não foi verificado se a Replicate aceita chamada direta de navegador.** Se a CORS bloquear, o app avisa e você aponta o campo de URL base para um proxy seu.
+
+Arquivos que cabem no limite do provedor (~25 MB) são enviados como estão. Maiores são fatiados em WAV 16 kHz mono de ~10 minutos, com corte no ponto mais silencioso perto da fronteira para não partir palavra.
 
 ## Privacidade
 
-| | Áudio | Modelos | Chave |
-|---|---|---|---|
-| Navegador | nunca sai da máquina | CDN/HuggingFace no 1º uso, depois cache | não há |
-| API externa | enviado ao provedor escolhido | — | localStorage local |
+Chaves e tokens ficam só no `localStorage` deste navegador e são enviados apenas ao endpoint configurado. No motor Navegador nada sai da máquina. Nos outros dois o áudio é enviado ao provedor escolhido, o que merece atenção em material sensível como entrevista de pesquisa.
+
+## Limitações conhecidas
+
+- **YouTube não é suportado.** O YouTube não entrega áudio a páginas de navegador. Baixe com `yt-dlp -x "URL"` e carregue o arquivo.
+- Tudo roda na thread principal. A interface cede o controle entre as janelas de processamento, mas em áudio muito longo a página fica pesada.
+- A diarização automática se apoia em um limiar de 4% da fala, então um participante que fala muito pouco pode ser absorvido por outro. Nesse caso, informe o número de falantes.
