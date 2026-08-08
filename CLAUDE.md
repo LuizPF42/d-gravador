@@ -26,6 +26,18 @@ Nos motores `local` e `remote` a diarização roda **sempre no navegador**.
 
 Validado num áudio real de reunião de 37,5 min: 2 locutores em 44%/40%, igual em automático e com `nspk=2`.
 
+## Loop de repetição do Whisper
+
+Três coisas separadas, todas medidas:
+
+- **A prévia ao vivo não é a transcrição.** O streamer emite os tokens de todas as janelas, inclusive os 5s de sobreposição de cada lado que a fusão descarta depois. Acumular esse texto dava 963 palavras contra 625 no `out.text` do mesmo trecho. Por isso `on_finalize` zera o `text`: a prévia mostra só a janela corrente.
+- **A última janela alucina.** Quando o áudio acaba no meio de uma janela, o resto vai preenchido com silêncio e o Whisper entra em loop. Medido: cortar o áudio em 600s produziu `"os eua"` 108 vezes seguidas; deixando seguir até 700s, 5 ocorrências legítimas. `dropLoops()` remove essas repetições no nível de palavra antes de montar os turnos, guardando duas ocorrências e registrando quantas removeu.
+- **Detectar loop por frequência global não funciona.** Num trecho real de 10 min, `"que a gente tem"` aparece 3 vezes espalhadas, que é fala normal. O que caracteriza loop é repetição **consecutiva**, então `loopScore()` mede a maior sequência de n-gramas repetidos em fila (limiar `LOOP_MIN = 8`).
+
+`q8` aponta para `decoder_model_merged_quantized.onnx`, que **falha ao carregar** nesses repositórios. Use `int8`, que é a mesma quantização em outro arquivo. A precisão do decoder é configurável, com `fp32` como saída quando o texto sai repetitivo.
+
+Não foi possível testar WebGPU fora do navegador, então não se sabe se `q4` na GPU degenera onde `q4` na CPU não degenera.
+
 ## Outras decisões que não são óbvias
 
 - **Encoder fp32, decoder q4 (WebGPU) / q8 (WASM)** — estabilidade numérica no encoder, memória e velocidade no decoder.

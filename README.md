@@ -56,6 +56,12 @@ Arquivos que cabem no limite do provedor (~25 MB) são enviados como estão. Mai
 
 Chaves e tokens ficam só no `localStorage` deste navegador e são enviados apenas ao endpoint configurado. No motor Navegador nada sai da máquina. Nos outros dois o áudio é enviado ao provedor escolhido, o que merece atenção em material sensível como entrevista de pesquisa.
 
+## Se a transcrição sair repetitiva
+
+O Whisper às vezes entra em loop e repete a mesma expressão dezenas de vezes, principalmente na última janela do áudio, que vai quase toda preenchida com silêncio. O app remove essas repetições antes de montar o resultado e avisa quando isso acontece. Se ainda assim o texto sair repetitivo, vá em configurações avançadas e mude a **precisão do decoder** para `fp32`, que é mais lenta e não tem perda de quantização, ou use um modelo maior.
+
+O texto que aparece durante o processamento é apenas uma **prévia da janela corrente** e mostra repetição por natureza, porque inclui as sobreposições entre janelas que são descartadas na montagem final. Julgue o resultado pelo texto final, não pela prévia.
+
 ## Limitações conhecidas
 
 - **YouTube não é suportado.** O YouTube não entrega áudio a páginas de navegador. Baixe com `yt-dlp -x "URL"` e carregue o arquivo.

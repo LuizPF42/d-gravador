@@ -213,6 +213,16 @@
           <input type="text" id="ctx" placeholder="nomes próprios, siglas, termos técnicos…">
           <p class="help">Lista de palavras que o modelo tende a errar, separadas por vírgula. Enviado como <i>prompt</i> nos motores de API e no WhisperX. O motor Navegador ignora este campo.</p>
         </div>
+        <div class="field">
+          <label class="top" for="dec">Precisão do decoder</label>
+          <select id="dec">
+            <option value="auto">Automática (q4 no WebGPU, int8 na CPU) — mais rápida</option>
+            <option value="fp32">fp32 — sem quantização, mais lenta e mais segura</option>
+            <option value="int8">int8</option>
+            <option value="q4">q4</option>
+          </select>
+          <p class="help">A quantização reduz memória e acelera a geração, mas em modelo pequeno pode degradar o texto e fazer o Whisper entrar em loop, repetindo a mesma expressão. <b>Se a transcrição sair repetitiva, troque para fp32.</b> Só afeta o motor Navegador.</p>
+        </div>
         <div class="row">
           <div class="field"><label class="top" for="usdbrl">Cotação do dólar (R$)</label>
             <input type="number" id="usdbrl" min="0" step="0.01">
@@ -264,6 +274,7 @@
       <div class="phase" style="margin-top:20px"><span id="phase">Pronto.</span><span id="pct"></span></div>
       <div class="bar"><i id="prog"></i></div>
       <div id="live"></div>
+      <p class="help" id="livehint" hidden>Prévia da janela sendo transcrita agora. O texto final é montado no fim, sem as sobreposições entre janelas.</p>
       <div id="log" role="log" aria-live="polite"></div>
     </div>
     <div class="card" id="out" hidden>
@@ -343,7 +354,7 @@ const PROVIDERS = {
 };
 const DEFAULTS = {
   engine: 'local', model: 'onnx-community/whisper-base_timestamped', device: 'webgpu',
-  lang: 'pt', diar: true, nspk: 0, ctx: '', provider: 'openai', usdbrl: 5.50, preco: null,
+  lang: 'pt', diar: true, nspk: 0, ctx: '', provider: 'openai', usdbrl: 5.50, preco: null, dec: 'auto',
   openai: { key: '', model: 'whisper-1' },
   groq:   { key: '', model: 'whisper-large-v3-turbo' },
   // GA datadas (2024-06-01, 2024-10-21) não aceitam timestamp_granularities nem devolvem words.
@@ -465,7 +476,7 @@ function marcarEngine() {
 function syncCfg() {
   $('lang').value = S.lang; $('model').value = S.model; $('device').value = S.device;
   $('diar').checked = S.diar; $('nspk').value = S.nspk; $('ctx').value = S.ctx;
-  $('provider').value = S.provider; $('usdbrl').value = S.usdbrl;
+  $('provider').value = S.provider; $('usdbrl').value = S.usdbrl; $('dec').value = S.dec;
   $('preco').value = S.preco ?? '';
   $('preco').placeholder = String(cfg().preco);
   const p = S.provider;
@@ -486,7 +497,7 @@ function syncCfg() {
 function captureCfg() {
   S.lang = $('lang').value; S.model = $('model').value; S.device = $('device').value;
   S.diar = $('diar').checked; S.nspk = $('nspk').value; S.ctx = $('ctx').value;
-  S.provider = $('provider').value; S.usdbrl = +$('usdbrl').value || DEFAULTS.usdbrl;
+  S.provider = $('provider').value; S.usdbrl = +$('usdbrl').value || DEFAULTS.usdbrl; S.dec = $('dec').value;
   S.preco = $('preco').value === '' ? null : +$('preco').value;
   const p = S.provider;
   S[p].key = $('apiKey').value.trim();
@@ -656,18 +667,23 @@ function onProgress(p) {                           // soma todos os arquivos em 
   if (total) progress('Baixando modelo', loaded / total * 100, `${MB(loaded)} / ${MB(total)}`);
 }
 
-let asr = null, asrKey = '', segProc = null, segModel = null, embProc = null, embModel = null;
+let asr = null, asrKey = '', asrDec = '', segProc = null, segModel = null, embProc = null, embModel = null;
 
 async function loadASR(modelId, device) {
-  const key = `${modelId}|${device}`;
+  const key = `${modelId}|${device}|${S.dec}`;
   if (asrKey === key) return;
   files.clear();
   progress('Carregando modelo', null, modelId);
+  // Encoder fp32 por estabilidade numérica. No decoder, 'q8' aponta para o arquivo
+  // _quantized.onnx, que falha ao carregar nestes repositórios; 'int8' é a mesma
+  // quantização num arquivo que carrega. 'fp32' é a saída se o texto sair repetido.
+  const dec = S.dec !== 'auto' ? S.dec : device === 'webgpu' ? 'q4' : 'int8';
   asr = await pipeline('automatic-speech-recognition', modelId, {
-    device,                                        // encoder fp32 por estabilidade, decoder quantizado
-    dtype: { encoder_model: 'fp32', decoder_model_merged: device === 'webgpu' ? 'q4' : 'q8' },
+    device,
+    dtype: { encoder_model: 'fp32', decoder_model_merged: dec },
     progress_callback: onProgress,
   });
+  asrDec = dec;
   asrKey = key;
 }
 async function loadDiarizer(comEmb) {
@@ -827,8 +843,12 @@ async function localTranscribe(c) {
     time_precision: (asr.processor.feature_extractor.config.chunk_length ?? 30) /
                     (asr.model.config.max_source_positions ?? 1500),
     token_callback_function: () => { tokens++; bump(Math.min(curT + 0.2, floorT + CHUNK_S * 0.95)); },
+    // A prévia mostra só a janela corrente. O streamer emite os tokens de TODAS as
+    // janelas, inclusive os 5s de sobreposição de cada lado que a fusão descarta
+    // depois; acumular isso fazia a prévia repetir as bordas (medido: 963 palavras
+    // na prévia contra 625 no texto final). O resultado real vem de out.text.
     callback_function: s => { text += s; $('live').textContent = text.slice(-400); },
-    on_finalize: () => { chunks++; floorT = STEP_S * chunks; bump(floorT); },
+    on_finalize: () => { chunks++; floorT = STEP_S * chunks; bump(floorT); text = ''; },
   });
   const out = await asr(audio, {
     return_timestamps: 'word', chunk_length_s: CHUNK_S, stride_length_s: STRIDE_S, streamer,
@@ -971,6 +991,60 @@ async function whisperxTranscribe(c) {
   return { turns, text: turns.map(t => t.text).join(' '), dur };
 }
 
+// Whisper às vezes entra em loop e repete a mesma expressão dezenas de vezes,
+// principalmente com decoder quantizado em modelo pequeno. Mede a fração do texto
+// ocupada pelo 4-grama mais frequente para avisar em vez de entregar lixo calado.
+// Mede a maior repetição CONSECUTIVA de um n-grama. Frequência global não serve:
+// num trecho real de 10 min, "que a gente tem" aparece 3 vezes espalhadas (fala
+// normal) enquanto o loop de verdade deu "os eua" 108 vezes seguidas.
+const norm = s => String(s ?? '').toLowerCase().replace(/[.,!?;:…]/g, '').trim();
+function loopScore(t) {
+  const w = norm(t).split(/\s+/).filter(Boolean);
+  if (w.length < 40) return null;
+  let r = 0, expr = '';
+  for (let n = 1; n <= 6; n++)
+    for (let i = 0; i + n <= w.length; i++) {
+      const g = w.slice(i, i + n).join(' ');
+      let k = 1;
+      while (w.slice(i + k * n, i + (k + 1) * n).join(' ') === g) k++;
+      if (k > r) { r = k; expr = g; }
+    }
+  return { r, expr };
+}
+const LOOP_MIN = 8;                                // 8 repetições seguidas não é fala
+
+// Remove a repetição degenerada das palavras antes de montar os turnos, guardando
+// duas ocorrências. Acontece sobretudo na última janela, que vai quase toda
+// preenchida com silêncio e faz o Whisper alucinar.
+function dropLoops(words) {
+  const out = [], MAX = 2;
+  for (let i = 0; i < words.length; ) {
+    let achou = false;
+    for (let n = 6; n >= 1 && !achou; n--) {
+      if (i + n * 2 > words.length) continue;
+      const g = words.slice(i, i + n).map(w => norm(w.text)).join(' ');
+      if (!g) continue;
+      let k = 1;
+      while (words.slice(i + k * n, i + (k + 1) * n).map(w => norm(w.text)).join(' ') === g) k++;
+      if (k >= 4) {
+        out.push(...words.slice(i, i + n * MAX));
+        i += n * k; achou = true;
+      }
+    }
+    if (!achou) out.push(words[i++]);
+  }
+  return out;
+}
+
+function avisarLoop(texto, c) {
+  const l = loopScore(texto);
+  if (!l || l.r < LOOP_MIN) return;
+  log(`Atenção: a transcrição repetiu "${l.expr}" ${l.r} vezes seguidas, o que indica loop do modelo.` +
+      (c.engine === 'local'
+        ? ' Em configurações avançadas, troque a precisão do decoder para fp32, ou use um modelo maior.'
+        : ' Tente outro modelo no provedor.'), 'warn');
+}
+
 // ---- palavras + locutores → turnos -------------------------------------------
 function buildTurns(words, segments) {
   const turns = [];
@@ -1000,6 +1074,7 @@ $('run').onclick = async () => {
   const c = cfg();
   running = true;
   $('run').disabled = true; $('log').textContent = ''; $('live').textContent = ''; $('out').hidden = true;
+  $('livehint').hidden = c.engine !== 'local';
   const t0 = performance.now(), duration = audio.length / SR;
   try {
     let turns, texto;
@@ -1021,7 +1096,13 @@ $('run').onclick = async () => {
       const res = c.engine === 'local' ? await localTranscribe(c) : await remoteTranscribe(c);
       learnRate(rateKey('asr', c), duration, (performance.now() - ta) / 1000);
       texto = res.text;
-      if (res.words?.length) turns = buildTurns(res.words, segments);
+      if (res.words?.length) {
+        const limpo = dropLoops(res.words);
+        if (limpo.length < res.words.length)
+          log(`${res.words.length - limpo.length} palavras removidas por repetição degenerada do modelo.`, 'warn');
+        turns = buildTurns(limpo, segments);
+        texto = limpo.map(w => w.text).join('').trim() || texto;
+      }
       else {
         turns = [{ speaker: null, start: 0, end: duration, text: (res.text ?? '').trim() }];
         if (c.diar) log('O provedor não devolveu timestamps, então a diarização não pôde ser aplicada. Use whisper-1, Groq ou um servidor com verbose_json.', 'warn');
@@ -1035,6 +1116,7 @@ $('run').onclick = async () => {
     };
     render();
     progress('Concluído', 100);
+    avisarLoop(texto, c);
     log('Concluído.');
     $('live').textContent = '';
   } catch (e) {
