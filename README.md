@@ -12,6 +12,15 @@ Transcrição de áudio com diarização (quem disse o quê) em um único `index
 
 No motor Navegador os modelos são baixados uma vez do HuggingFace e ficam no cache do navegador, então depois disso funciona sem internet.
 
+| Modelo Whisper | Download em WebGPU | Download em CPU |
+|---|---|---|
+| tiny | 114 MB | 61 MB |
+| base | 197 MB | 130 MB |
+| small | 559 MB | 486 MB |
+| large-v3-turbo | 2749 MB | 2850 MB |
+
+Os tamanhos são grandes porque o encoder precisa rodar em fp32. Testado numa RTX 3060: toda quantização de encoder quebra a saída em WebGPU — fp16 devolve uma palavra, q4 entra em loop, int8 nem carrega. Como o encoder dos modelos maiores vem em arquivo de dados externo, que não reporta progresso, a barra pode ficar em 100% enquanto ele ainda desce, e o log avisa o tamanho esperado antes de começar.
+
 ## Como usar
 
 Sirva a pasta por um servidor local, porque `file://` quebra o cache de modelos e o microfone:

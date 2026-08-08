@@ -26,6 +26,26 @@ Nos motores `local` e `remote` a diarização roda **sempre no navegador**.
 
 Validado num áudio real de reunião de 37,5 min: 2 locutores em 44%/40%, igual em automático e com `nspk=2`.
 
+## Precisão dos modelos: só uma combinação funciona em WebGPU
+
+Medido em navegador real (RTX 3060, WebGPU, whisper-base, 30s de fala em português). **Não mude isto sem repetir o teste**, porque a intuição erra: quantizar o encoder parece só economizar download e na verdade destrói a saída.
+
+| encoder | decoder | resultado |
+|---|---|---|
+| **fp32** | **q4** | **85 palavras, correto** |
+| fp32 | fp32 | 12 palavras, degradado |
+| fp16 | q4 | 1 palavra |
+| fp16 | fp32 | 1 palavra |
+| q4 | q4 | 349 palavras, em loop |
+| bnb4 | q4 | 444 palavras de lixo |
+| uint8 | q4 | vazio |
+| int8 | q4 | erro: sem implementação |
+| q4f16 | q4 | erro: tipo não suportado |
+
+Por isso `enc = 'fp32'` sempre. O custo é o tamanho: o encoder fp32 dos modelos maiores mora em arquivo de dados externo (2,4 GB no turbo), e esse arquivo **não reporta progresso**, então a barra crava em 100% enquanto ele ainda desce. Daí o aviso de tamanho no log antes de baixar.
+
+Na CPU o decoder é `int8`, porque `q8` aponta para `_quantized.onnx`, que falha ao carregar nesses repositórios.
+
 ## Loop de repetição do Whisper
 
 Três coisas separadas, todas medidas:
@@ -73,3 +93,5 @@ Servir com `python -m http.server`. Checklist:
 7. Durante uma execução, arrastar arquivo, Enter no campo de URL e gravar não interferem.
 
 Para medir a diarização fora do navegador, extraia o PCM com `ffmpeg -i entrada -ac 1 -ar 16000 -f f32le pcm.raw` e rode a função `agrupar()` contra ela em Node com o mesmo janelamento.
+
+**Teste no navegador de verdade.** Node não executa WebGPU, e foi só abrindo o app no Chrome que apareceram o rótulo de tamanho congelado e a saída vazia do encoder fp16. Sirva com um estático qualquer e use a entrada por URL para carregar um clipe do próprio servidor, que exercita o mesmo caminho de um arquivo local sem depender de seletor de arquivo.

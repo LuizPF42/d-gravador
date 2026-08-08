@@ -142,7 +142,7 @@
           <option value="onnx-community/whisper-tiny_timestamped">whisper-tiny — mais rápido</option>
           <option value="onnx-community/whisper-base_timestamped">whisper-base — equilíbrio</option>
           <option value="onnx-community/whisper-small_timestamped">whisper-small — melhor em português</option>
-          <option value="onnx-community/whisper-large-v3-turbo_timestamped">large-v3-turbo — melhor qualidade</option>
+          <option value="onnx-community/whisper-large-v3-turbo_timestamped">large-v3-turbo — melhor qualidade, download pesado</option>
         </select>
         <p class="help">Quanto maior, melhor a transcrição e mais lenta a execução. Modelo pequeno erra bastante em nome próprio, sigla e jargão. O download acontece uma vez e fica no cache do navegador: <b id="h-tam"></b></p>
       </div>
@@ -493,6 +493,9 @@ function syncCfg() {
   $('f-endpoint').hidden = $('f-deployment').hidden = $('f-apiver').hidden = !(rem && p === 'azure');
   $('f-rmodel').hidden = !(rem && p !== 'azure');
   $('nspk').disabled = !S.diar;
+  atualizaTamanho();
+}
+function atualizaTamanho() {
   const mb = tamMB(S.model, S.device);
   $('h-tam').textContent = mb ? `${mb} MB com a configuração atual (${S.device === 'webgpu' ? 'WebGPU' : 'CPU'}).` : '';
 }
@@ -513,6 +516,7 @@ function captureCfg() {
 document.querySelector('section[data-step="2"]').addEventListener('input', e => {
   if (e.target.id === 'provider') { S.provider = $('provider').value; save(); syncCfg(); return; }
   captureCfg(); save();
+  atualizaTamanho();                               // modelo e backend mudam o download
   if (e.target.id === 'diar') syncCfg();
 });
 
@@ -669,14 +673,15 @@ function onProgress(p) {                           // soma todos os arquivos em 
   if (total) progress('Baixando modelo', loaded / total * 100, `${MB(loaded)} / ${MB(total)}`);
 }
 
-// Tamanho real do download por modelo e backend, na combinação de precisão usada
-// abaixo. Conferido na API do HuggingFace: o encoder fp32 do turbo tem 2,4 GB em
-// arquivo de dados externo, que é o que fazia a barra parecer travada em 100%.
+// Tamanho real do download por modelo e backend, conferido na API do HuggingFace
+// para a combinação de precisão usada abaixo. O encoder fp32 mora em arquivo de
+// dados externo nos modelos grandes (2,4 GB no turbo), e esse arquivo não reporta
+// progresso, então a barra fica em 100% enquanto ele ainda desce.
 const TAMANHOS = {
-  'onnx-community/whisper-tiny_timestamped':           { webgpu: 98,   wasm: 61 },
-  'onnx-community/whisper-base_timestamped':           { webgpu: 157,  wasm: 130 },
-  'onnx-community/whisper-small_timestamped':          { webgpu: 391,  wasm: 486 },
-  'onnx-community/whisper-large-v3-turbo_timestamped': { webgpu: 1534, wasm: 1035 },
+  'onnx-community/whisper-tiny_timestamped':           { webgpu: 114,  wasm: 61 },
+  'onnx-community/whisper-base_timestamped':           { webgpu: 197,  wasm: 130 },
+  'onnx-community/whisper-small_timestamped':          { webgpu: 559,  wasm: 486 },
+  'onnx-community/whisper-large-v3-turbo_timestamped': { webgpu: 2749, wasm: 2850 },
 };
 const tamMB = (m, d) => TAMANHOS[m]?.[d] ?? null;
 
@@ -686,12 +691,14 @@ async function loadASR(modelId, device) {
   const key = `${modelId}|${device}|${S.dec}`;
   if (asrKey === key) return;
   files.clear();
-  // Encoder: fp16 na GPU, que é a precisão nativa dela e evita os 2,4 GB do fp32
-  // no turbo. Na CPU, fp32 nos modelos pequenos e int8 no turbo, que em fp32
-  // passaria de 2,8 GB. Decoder: 'q8' aponta para _quantized.onnx, que falha ao
-  // carregar nestes repositórios, então a quantização de CPU é 'int8'.
+  // Encoder SEMPRE fp32. Testado numa RTX 3060 em WebGPU com whisper-base, 30s de
+  // fala: fp32+q4 devolve 85 palavras corretas, enquanto fp16 devolve 1 palavra,
+  // q4 entra em loop, bnb4 devolve lixo, uint8 devolve vazio e int8/q4f16 nem
+  // carregam. Nenhum encoder quantizado serve, por mais que economizasse download.
+  // Decoder: q4 na GPU (o fp32 degradou para 12 palavras no mesmo teste) e int8 na
+  // CPU, porque 'q8' aponta para _quantized.onnx, que falha ao carregar.
   const dec = S.dec !== 'auto' ? S.dec : device === 'webgpu' ? 'q4' : 'int8';
-  const enc = device === 'webgpu' ? 'fp16' : /large/.test(modelId) ? 'int8' : 'fp32';
+  const enc = 'fp32';
   const mb = tamMB(modelId, device);
   progress('Carregando modelo', null, modelId);
   if (mb) log(`Se for o primeiro uso deste modelo, o download é de cerca de ${mb} MB. ` +
