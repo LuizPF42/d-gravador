@@ -807,9 +807,22 @@ function agrupar(vs, segs, dur, forcedK) {
   const lab = corta(null);
   const fala = {};
   segs.forEach((s, i) => { fala[lab[i]] = (fala[lab[i]] ?? 0) + (s.end - s.start); });
-  const reais = Object.entries(fala).filter(([, v]) => v >= Math.max(6, dur * 0.04))
-    .sort((a, b) => b[1] - a[1]).map(([c]) => +c);
-  if (reais.length < 2) return lab.map(() => 0);
+  const ranking = Object.entries(fala).sort((a, b) => b[1] - a[1]);
+  const reais = ranking.filter(([, v]) => v >= Math.max(6, dur * 0.04)).map(([c]) => +c);
+  if (reais.length < 2) {
+    // Antes isto colapsava tudo num locutor só, calado. Se o segundo maior grupo
+    // ainda tem fala relevante em relação ao primeiro, é um interlocutor de verdade
+    // que ficou abaixo do corte absoluto; senão, avisa que só achou uma voz.
+    if (ranking.length >= 2 && ranking[1][1] >= ranking[0][1] * 0.25) {
+      reais.length = 0; reais.push(+ranking[0][0], +ranking[1][0]);
+      log(`Diarização automática: o segundo locutor ficou abaixo do corte de ${Math.max(6, dur * 0.04).toFixed(0)}s ` +
+          `mas tem ${ranking[1][1].toFixed(0)}s de fala, então foi mantido.`, 'warn');
+    } else {
+      log('Diarização automática encontrou uma voz só. Se o áudio tem mais de uma pessoa, ' +
+          'informe o número de falantes no passo de Configurações.', 'warn');
+      return lab.map(() => 0);
+    }
+  }
   const cents = reais.map(c => {
     const m = new Float64Array(dim); let q = 0;
     vs.forEach((v, i) => { if (lab[i] === c) { for (let t = 0; t < dim; t++) m[t] += v[t]; q++; } });
@@ -1020,7 +1033,9 @@ function dropLoops(words) {
   const out = [], MAX = 2;
   for (let i = 0; i < words.length; ) {
     let achou = false;
-    for (let n = 6; n >= 1 && !achou; n--) {
+    // n crescente: a unidade mais curta primeiro, senão "é é é é…" casaria como
+    // n-grama de 6 e sobrariam 12 cópias em vez de 2.
+    for (let n = 1; n <= 6 && !achou; n++) {
       if (i + n * 2 > words.length) continue;
       const g = words.slice(i, i + n).map(w => norm(w.text)).join(' ');
       if (!g) continue;
