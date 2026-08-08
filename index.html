@@ -139,12 +139,12 @@
       <div class="field" id="f-localmodel">
         <label class="top" for="model">Modelo Whisper</label>
         <select id="model">
-          <option value="onnx-community/whisper-tiny_timestamped">whisper-tiny (~80 MB) — mais rápido</option>
-          <option value="onnx-community/whisper-base_timestamped">whisper-base (~150 MB) — equilíbrio</option>
-          <option value="onnx-community/whisper-small_timestamped">whisper-small (~500 MB) — melhor em português</option>
-          <option value="onnx-community/whisper-large-v3-turbo_timestamped">large-v3-turbo (~1,5 GB) — melhor qualidade</option>
+          <option value="onnx-community/whisper-tiny_timestamped">whisper-tiny — mais rápido</option>
+          <option value="onnx-community/whisper-base_timestamped">whisper-base — equilíbrio</option>
+          <option value="onnx-community/whisper-small_timestamped">whisper-small — melhor em português</option>
+          <option value="onnx-community/whisper-large-v3-turbo_timestamped">large-v3-turbo — melhor qualidade</option>
         </select>
-        <p class="help">Quanto maior, melhor a transcrição e mais lenta a execução. Para português, o <b>small</b> costuma ser o menor modelo que erra pouco em nome próprio e número. O modelo é baixado uma vez e fica no cache do navegador.</p>
+        <p class="help">Quanto maior, melhor a transcrição e mais lenta a execução. Modelo pequeno erra bastante em nome próprio, sigla e jargão. O download acontece uma vez e fica no cache do navegador: <b id="h-tam"></b></p>
       </div>
 
       <div class="field" id="f-device">
@@ -493,6 +493,8 @@ function syncCfg() {
   $('f-endpoint').hidden = $('f-deployment').hidden = $('f-apiver').hidden = !(rem && p === 'azure');
   $('f-rmodel').hidden = !(rem && p !== 'azure');
   $('nspk').disabled = !S.diar;
+  const mb = tamMB(S.model, S.device);
+  $('h-tam').textContent = mb ? `${mb} MB com a configuração atual (${S.device === 'webgpu' ? 'WebGPU' : 'CPU'}).` : '';
 }
 function captureCfg() {
   S.lang = $('lang').value; S.model = $('model').value; S.device = $('device').value;
@@ -667,20 +669,36 @@ function onProgress(p) {                           // soma todos os arquivos em 
   if (total) progress('Baixando modelo', loaded / total * 100, `${MB(loaded)} / ${MB(total)}`);
 }
 
+// Tamanho real do download por modelo e backend, na combinação de precisão usada
+// abaixo. Conferido na API do HuggingFace: o encoder fp32 do turbo tem 2,4 GB em
+// arquivo de dados externo, que é o que fazia a barra parecer travada em 100%.
+const TAMANHOS = {
+  'onnx-community/whisper-tiny_timestamped':           { webgpu: 98,   wasm: 61 },
+  'onnx-community/whisper-base_timestamped':           { webgpu: 157,  wasm: 130 },
+  'onnx-community/whisper-small_timestamped':          { webgpu: 391,  wasm: 486 },
+  'onnx-community/whisper-large-v3-turbo_timestamped': { webgpu: 1534, wasm: 1035 },
+};
+const tamMB = (m, d) => TAMANHOS[m]?.[d] ?? null;
+
 let asr = null, asrKey = '', asrDec = '', segProc = null, segModel = null, embProc = null, embModel = null;
 
 async function loadASR(modelId, device) {
   const key = `${modelId}|${device}|${S.dec}`;
   if (asrKey === key) return;
   files.clear();
-  progress('Carregando modelo', null, modelId);
-  // Encoder fp32 por estabilidade numérica. No decoder, 'q8' aponta para o arquivo
-  // _quantized.onnx, que falha ao carregar nestes repositórios; 'int8' é a mesma
-  // quantização num arquivo que carrega. 'fp32' é a saída se o texto sair repetido.
+  // Encoder: fp16 na GPU, que é a precisão nativa dela e evita os 2,4 GB do fp32
+  // no turbo. Na CPU, fp32 nos modelos pequenos e int8 no turbo, que em fp32
+  // passaria de 2,8 GB. Decoder: 'q8' aponta para _quantized.onnx, que falha ao
+  // carregar nestes repositórios, então a quantização de CPU é 'int8'.
   const dec = S.dec !== 'auto' ? S.dec : device === 'webgpu' ? 'q4' : 'int8';
+  const enc = device === 'webgpu' ? 'fp16' : /large/.test(modelId) ? 'int8' : 'fp32';
+  const mb = tamMB(modelId, device);
+  progress('Carregando modelo', null, modelId);
+  if (mb) log(`Se for o primeiro uso deste modelo, o download é de cerca de ${mb} MB. ` +
+    'Arquivos de dados externos não reportam progresso, então a barra pode ficar em 100% enquanto o download continua.');
   asr = await pipeline('automatic-speech-recognition', modelId, {
     device,
-    dtype: { encoder_model: 'fp32', decoder_model_merged: dec },
+    dtype: { encoder_model: enc, decoder_model_merged: dec },
     progress_callback: onProgress,
   });
   asrDec = dec;
