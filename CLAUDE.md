@@ -1,5 +1,20 @@
 # WebGPU Transcribe — notas para agentes
 
+## Estado em 08/08/2026
+
+Funcionando de ponta a ponta, verificado no Chrome com WebGPU numa RTX 3060: clipe de 90s com troca de locutor saiu em 5 turnos, 2 locutores, troca marcada em 00:15,5 contra 00:15 reais, 31s de processamento a 2,9× tempo real.
+
+Aberto, em ordem de valor:
+
+1. **Comparar small e large-v3-turbo em áudio real de reunião.** O `base` erra muito em nome próprio, sigla e jargão de pesquisa (`labidado` para Labdados, `Eranças` para heranças, `GF` para Gephi). O turbo custa 2749 MB de download e o small 559 MB, e ninguém mediu se o turbo compensa. A GPU fica em 9-27% com o `base`, então há folga de sobra.
+2. **O motor WhisperX nunca foi executado.** O código segue o contrato documentado da Replicate, mas não se sabe se o navegador consegue chamar `api.replicate.com` direto ou se a CORS bloqueia. Nenhuma linha desse caminho foi testada contra o serviço.
+3. **Nada roda em Web Worker.** Tudo ocupa a thread principal, com `yield_()` entre janelas. Em áudio longo a página fica pesada.
+4. **Caractere quebrado ocasional** (`er�ança`): um multibyte partido entre dois tokens no timestamp por palavra. Um caso em 4911 palavras. Sem correção limpa conhecida.
+
+Áudios de teste da pessoa, duas reuniões reais de ~38 min, duas vozes cada:
+`C:\Users\user\Documents\Zoom\2026-05-21 11.24.54 …\audio1827336886.m4a` e
+`C:\Users\user\Documents\Zoom\2026-05-28 11.09.30 …\audio1247379605.m4a`.
+
 Aplicação de **arquivo único** (`index.html`): HTML + CSS + um módulo ES inline. Sem build, sem bundler, sem framework, sem dependência local. A única dependência é `@huggingface/transformers@3.7.6` pinada via CDN (jsdelivr). Manter assim, porque "abrir e funciona" é requisito, não acidente.
 
 ## Arquitetura
