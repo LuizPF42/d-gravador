@@ -1,0 +1,832 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebGPU Transcribe — Whisper + Diarização (offline ou BYOK)</title>
+<style>
+  :root { color-scheme: light dark; --bg:#0f1115; --fg:#e6e8ee; --mut:#8b93a7; --acc:#6ea8fe; --acc-fg:#0f1115; --card:#171a21; --bd:#262b36;
+          --warn:#e0a458; --err:#e05a5a;
+          --spk0:#6ea8fe; --spk1:#f0883e; --spk2:#3fb950; --spk3:#db61a2; --spk4:#e3b341; --spk5:#a371f7; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f7f8fa; --fg:#151821; --mut:#5c6478; --acc:#1f6feb; --acc-fg:#fff; --card:#fff; --bd:#e2e5ec;
+          --warn:#9a6700; --err:#c93c37;
+          --spk0:#0550ae; --spk1:#953800; --spk2:#1a7f37; --spk3:#99286e; --spk4:#106b70; --spk5:#6639ba; } }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:24px; background:var(--bg); color:var(--fg);
+         font:14px/1.5 ui-sans-serif,system-ui,"Segoe UI",Roboto,sans-serif; }
+  main { max-width: 900px; margin: 0 auto; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--mut); margin:0 0 20px; }
+  .card { background:var(--card); border:1px solid var(--bd); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
+  label { font-size:12px; color:var(--mut); display:block; margin-bottom:4px; }
+  select, input[type=file], input[type=text], input[type=password], button {
+    font:inherit; padding:7px 10px; border-radius:7px;
+    border:1px solid var(--bd); background:var(--bg); color:var(--fg); min-width:0; }
+  button { cursor:pointer; background:var(--acc); color:var(--acc-fg); border-color:transparent; font-weight:600; }
+  button:disabled, input:disabled, select:disabled { opacity:.45; cursor:not-allowed; }
+  button.ghost { background:transparent; color:var(--fg); border-color:var(--bd); font-weight:400; }
+  code { font:11.5px ui-monospace,Consolas,monospace; }
+  .chk { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--fg); align-self:end; padding-bottom:8px; margin-bottom:0; }
+  .hint { font-size:11.5px; color:var(--mut); margin:10px 0 0; }
+  #log { font:12px/1.45 ui-monospace,Consolas,monospace; color:var(--mut);
+         white-space:pre-wrap; max-height:160px; overflow:auto; margin-top:12px; }
+  .bar { height:8px; background:var(--bd); border-radius:4px; overflow:hidden; margin-top:6px; }
+  .bar > i { display:block; height:100%; background:var(--acc); width:0; border-radius:4px; transition:width .25s ease-out; }
+  .bar > i.indet { width:100% !important; transition:none;
+    background:repeating-linear-gradient(115deg,var(--acc) 0 12px,color-mix(in srgb,var(--acc) 45%,transparent) 12px 24px);
+    background-size:200% 100%; animation:slide 1s linear infinite; }
+  @keyframes slide { to { background-position:-48px 0; } }
+  .phase { display:flex; justify-content:space-between; gap:12px; font-size:12px; color:var(--mut); margin-top:14px; }
+  .phase b { color:var(--fg); font-weight:600; }
+  #live { font-size:13px; color:var(--mut); margin-top:10px; max-height:56px; overflow:hidden;
+          display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+  .turn { display:grid; grid-template-columns:96px 1fr; gap:12px; padding:8px 0; border-top:1px solid var(--bd); }
+  .turn:first-child { border-top:0; }
+  button.spk { background:transparent; border:0; padding:0; font-weight:700; font-size:12px; cursor:pointer; text-align:left; }
+  .ts { color:var(--mut); font:11px ui-monospace,monospace; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px;
+           border:1px solid var(--bd); color:var(--mut); }
+  .warn { color:var(--warn); }
+  .err { color:var(--err); }
+</style>
+</head>
+<body>
+<main>
+  <h1>WebGPU Transcribe</h1>
+  <p class="sub">Transcrição + diarização 100% no navegador (WebGPU, offline após o 1º download) — ou apontando para uma API externa com a sua chave (BYOK).</p>
+
+  <div class="card" id="cfg">
+    <div class="row">
+      <div>
+        <label for="engine">Motor</label>
+        <select id="engine">
+          <option value="local" selected>Navegador (offline)</option>
+          <option value="remote">API externa (BYOK)</option>
+        </select>
+      </div>
+
+      <!-- motor local -->
+      <div id="localCfg" class="row">
+        <div>
+          <label for="model">Modelo Whisper</label>
+          <select id="model">
+            <option value="onnx-community/whisper-base_timestamped" selected>whisper-base (~150MB) — equilíbrio</option>
+            <option value="onnx-community/whisper-tiny_timestamped">whisper-tiny (~80MB) — mais rápido</option>
+            <option value="onnx-community/whisper-small_timestamped">whisper-small (~500MB) — melhor PT</option>
+            <option value="onnx-community/whisper-large-v3-turbo_timestamped">large-v3-turbo (~1.5GB) — melhor qualidade</option>
+          </select>
+        </div>
+        <div>
+          <label for="device">Backend</label>
+          <select id="device">
+            <option value="webgpu" selected>WebGPU</option>
+            <option value="wasm">WASM (CPU)</option>
+          </select>
+        </div>
+        <div style="align-self:end"><span id="gpu" class="badge">verificando GPU…</span></div>
+      </div>
+
+      <!-- motor remoto -->
+      <div id="remoteCfg" class="row" hidden>
+        <div>
+          <label for="provider">Provedor</label>
+          <select id="provider">
+            <option value="openai">OpenAI</option>
+            <option value="groq">Groq</option>
+            <option value="azure">Azure OpenAI</option>
+            <option value="custom">OpenAI-compatível (local)</option>
+          </select>
+        </div>
+        <div id="f-base" hidden><label for="baseUrl">URL base</label>
+          <input type="text" id="baseUrl" style="width:230px" placeholder="http://localhost:8000/v1" spellcheck="false"></div>
+        <div id="f-endpoint" hidden><label for="azEndpoint">Endpoint</label>
+          <input type="text" id="azEndpoint" style="width:250px" placeholder="https://SEU-RECURSO.openai.azure.com" spellcheck="false"></div>
+        <div id="f-deployment" hidden><label for="azDeployment">Deployment</label>
+          <input type="text" id="azDeployment" style="width:110px" placeholder="whisper" spellcheck="false"></div>
+        <div id="f-apiver" hidden><label for="azVersion">API version</label>
+          <input type="text" id="azVersion" style="width:110px" spellcheck="false"></div>
+        <div id="f-model"><label for="rModel">Modelo</label>
+          <input type="text" id="rModel" list="dl-openai" style="width:210px" spellcheck="false"></div>
+        <div><label for="apiKey">API key</label>
+          <input type="password" id="apiKey" style="width:170px" placeholder="sk-…" autocomplete="off"></div>
+        <datalist id="dl-openai"><option value="whisper-1"><option value="gpt-4o-transcribe"><option value="gpt-4o-mini-transcribe"></datalist>
+        <datalist id="dl-groq"><option value="whisper-large-v3-turbo"><option value="whisper-large-v3"></datalist>
+        <datalist id="dl-custom"><option value="Systran/faster-whisper-large-v3"><option value="Systran/faster-whisper-small"></datalist>
+      </div>
+    </div>
+
+    <div class="row" style="margin-top:12px">
+      <div>
+        <label for="lang">Idioma</label>
+        <select id="lang">
+          <option value="pt" selected>Português</option>
+          <option value="en">Inglês</option>
+          <option value="es">Espanhol</option>
+          <option value="fr">Francês</option>
+          <option value="de">Alemão</option>
+          <option value="it">Italiano</option>
+          <option value="">Auto-detectar</option>
+        </select>
+      </div>
+      <label class="chk"><input type="checkbox" id="diar" checked> Diarização (identificar locutores — roda sempre local)</label>
+      <div id="f-ctx" hidden style="flex:1;min-width:220px">
+        <label for="ctx">Vocabulário / contexto (opcional)</label>
+        <input type="text" id="ctx" style="width:100%" placeholder="nomes próprios, siglas, termos técnicos…">
+      </div>
+    </div>
+
+    <p class="hint" id="hint-key" hidden>A API key fica somente neste navegador (localStorage) e é enviada apenas ao endpoint configurado. O áudio é enviado ao provedor escolhido.</p>
+    <p class="hint" id="hint-custom" hidden>Compatível com qualquer servidor que exponha <code>POST /v1/audio/transcriptions</code> (speaches, faster-whisper-server, LocalAI, whisper.cpp server). O Ollama não expõe transcrição de áudio — use um desses ao lado dele.</p>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <input type="file" id="file" accept="audio/*,video/*" aria-label="Arquivo de áudio ou vídeo">
+      <button id="rec" class="ghost">● Gravar do microfone</button>
+      <button id="run" disabled>Transcrever + Diarizar</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <input type="text" id="url" style="flex:1;min-width:240px" spellcheck="false"
+             aria-label="URL direta de áudio ou vídeo"
+             placeholder="…ou cole uma URL direta de áudio/vídeo (mp3, m4a, wav — YouTube ainda não)">
+      <button id="loadUrl" class="ghost">Carregar URL</button>
+    </div>
+    <div class="phase"><span id="phase">Aguardando áudio… (ou arraste um arquivo para a página)</span><span id="pct"></span></div>
+    <div class="bar"><i id="prog"></i></div>
+    <div id="live"></div>
+    <div id="log" role="log" aria-live="polite"></div>
+  </div>
+
+  <div class="card" id="out" hidden>
+    <div class="row" style="justify-content:space-between;margin-bottom:12px">
+      <strong id="stats"></strong>
+      <div class="row">
+        <button class="ghost" id="copy">Copiar</button>
+        <button class="ghost" id="txt">TXT</button>
+        <button class="ghost" id="srt">SRT</button>
+        <button class="ghost" id="vtt">VTT</button>
+        <button class="ghost" id="json">JSON</button>
+      </div>
+    </div>
+    <div id="turns"></div>
+  </div>
+</main>
+
+<script type="module">
+import {
+  pipeline, AutoProcessor, AutoModelForAudioFrameClassification, WhisperTextStreamer, env
+} from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.6';
+
+// Só modelos remotos do HF Hub; ficam no Cache Storage do browser após o 1º download.
+env.allowLocalModels = false;
+
+// ---- helpers ---------------------------------------------------------------
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<"]/g, c => ({ '&':'&amp;', '<':'&lt;', '"':'&quot;' }[c]));
+// append de um nó novo, não innerHTML +=: reatribuir innerHTML recria todos os
+// filhos e faz a live region (role=log) reanunciar o histórico inteiro.
+const log = (m, cls='') => {
+  const el = $('log');
+  el.append(Object.assign(document.createElement('span'), { className: cls, textContent: m + '\n' }));
+  el.scrollTop = 1e9;
+};
+const fmt = t => {                                 // décimos inteiros: 59.96s → "01:00.0", nunca "00:60.0"
+  const ds = Math.round(t * 10);
+  return `${String(Math.floor(ds / 600)).padStart(2, '0')}:${((ds % 600) / 10).toFixed(1).padStart(4, '0')}`;
+};
+const tStamp = (t, sep) => {                       // hh:mm:ss,mmm (SRT) ou hh:mm:ss.mmm (VTT)
+  t = Math.max(0, t);
+  const p = (n, l=2) => String(n).padStart(l, '0');
+  return `${p(Math.floor(t/3600))}:${p(Math.floor(t/60)%60)}:${p(Math.floor(t)%60)}${sep}${p(Math.floor(t*1000)%1000,3)}`;
+};
+const MB = n => (n / 1048576).toFixed(0) + 'MB';
+const SR = 16000;                                  // Whisper exige 16kHz mono
+const SPEAKER_COLORS = [0, 1, 2, 3, 4, 5].map(i => `var(--spk${i})`);   // paleta por tema, via CSS
+
+function dl(name, data, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([data], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+// ---- barra de progresso -----------------------------------------------------
+// pct === null => barra indeterminada (etapa sem métrica, ex.: forward do pyannote)
+function progress(label, pct, detail = '') {
+  $('phase').innerHTML = `<b>${esc(label)}</b>${detail ? ' — ' + esc(detail) : ''}`;
+  const bar = $('prog');
+  if (pct == null) { bar.classList.add('indet'); $('pct').textContent = ''; return; }
+  bar.classList.remove('indet');
+  const p = Math.max(0, Math.min(100, pct));
+  bar.style.width = p + '%';
+  $('pct').textContent = p.toFixed(0) + '%';
+}
+
+// ---- configurações (persistem em localStorage; chaves nunca saem do browser) -
+const LS = 'webgpu-transcribe.settings';
+const PROVIDERS = {
+  openai: { base: 'https://api.openai.com/v1',      chave: true  },
+  groq:   { base: 'https://api.groq.com/openai/v1', chave: true  },
+  azure:  {                                          chave: true  },
+  custom: {                                          chave: false },
+};
+const DEFAULTS = {
+  engine: 'local', model: 'onnx-community/whisper-base_timestamped', device: 'webgpu',
+  lang: 'pt', diar: true, ctx: '', provider: 'openai',
+  openai: { key: '', model: 'whisper-1' },
+  groq:   { key: '', model: 'whisper-large-v3-turbo' },
+  // As api-version GA datadas (2024-06-01, 2024-10-21) não aceitam timestamp_granularities
+  // nem retornam words — sem elas a diarização degrada. Só os specs preview têm ambos.
+  azure:  { key: '', endpoint: '', deployment: 'whisper', version: '2025-01-01-preview' },
+  custom: { key: '', base: 'http://localhost:8000/v1', model: 'Systran/faster-whisper-large-v3' },
+};
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem(LS) ?? '{}') || {}; } catch {}
+let S = { ...DEFAULTS, ...saved };
+for (const k of ['openai','groq','azure','custom']) S[k] = { ...DEFAULTS[k], ...(S[k] ?? {}) };
+// Migração: api-version GA datada gravada antes não devolve words — sobe para o default.
+if (/^\d{4}-\d{2}-\d{2}$/.test(S.azure.version)) S.azure.version = DEFAULTS.azure.version;
+
+// ---- estimador de tempo -----------------------------------------------------
+// Aprende a vazão real (s de áudio / s de parede) por configuração e persiste;
+// com histórico, mostra estimativa antes de rodar e "faltam ~X" durante.
+const LSR = 'webgpu-transcribe.rates';
+let RATES = {};
+try { RATES = JSON.parse(localStorage.getItem(LSR) ?? '{}') || {}; } catch {}
+const rateKey = (stage, cfg) => stage === 'diar' ? 'diar'
+  : cfg.engine === 'local' ? `asr|${cfg.localModel}|${cfg.device}` : `api|${cfg.provider}|${cfg.model}`;
+function learnRate(key, audioS, wallS) {           // média: metade histórico, metade agora
+  if (wallS < 1 || audioS < 5) return;
+  RATES[key] = RATES[key] ? (RATES[key] + audioS / wallS) / 2 : audioS / wallS;
+  localStorage.setItem(LSR, JSON.stringify(RATES));
+}
+const fmtDur = s => s >= 90 ? `${Math.round(s / 60)}min` : `${Math.ceil(s)}s`;
+function estimate(cfg) {                           // null enquanto não houver histórico
+  const dur = audio.length / SR;
+  let total = 0;
+  if (cfg.diar) { const r = RATES[rateKey('diar', cfg)]; if (!r) return null; total += dur / r; }
+  const r = RATES[rateKey('asr', cfg)];
+  return r ? total + dur / r : null;
+}
+function showReady() {
+  if (!audio || running) return;
+  const est = estimate(cfgSnapshot());
+  progress('Pronto para transcrever', 0,
+    `${audioName} · ${(audio.length / SR).toFixed(1)}s` + (est ? ` · estimativa ~${fmtDur(est)}` : ''));
+}
+
+function syncToUI() {
+  $('engine').value = S.engine; $('model').value = S.model; $('device').value = S.device;
+  $('lang').value = S.lang; $('diar').checked = S.diar; $('ctx').value = S.ctx;
+  $('provider').value = S.provider;
+  const p = S.provider;
+  $('apiKey').value = S[p].key ?? '';
+  $('rModel').value = S[p].model ?? '';
+  $('rModel').setAttribute('list', 'dl-' + p);
+  $('baseUrl').value = S.custom.base;
+  $('azEndpoint').value = S.azure.endpoint; $('azDeployment').value = S.azure.deployment; $('azVersion').value = S.azure.version;
+  // visibilidade
+  const remote = S.engine === 'remote';
+  $('localCfg').hidden = remote; $('remoteCfg').hidden = !remote;
+  $('f-base').hidden = p !== 'custom';
+  $('f-endpoint').hidden = $('f-deployment').hidden = $('f-apiver').hidden = p !== 'azure';
+  $('f-model').hidden = p === 'azure';           // no Azure o "modelo" é o deployment
+  $('f-ctx').hidden = !remote;
+  $('hint-key').hidden = !remote;
+  $('hint-custom').hidden = !(remote && p === 'custom');
+  $('run').textContent = S.diar ? 'Transcrever + Diarizar' : 'Transcrever';
+}
+
+function captureUI() {
+  S.engine = $('engine').value; S.model = $('model').value; S.device = $('device').value;
+  S.lang = $('lang').value; S.diar = $('diar').checked; S.ctx = $('ctx').value;
+  S.provider = $('provider').value;
+  S[S.provider].key = $('apiKey').value.trim();
+  if (S.provider !== 'azure') S[S.provider].model = $('rModel').value.trim();
+  S.custom.base = $('baseUrl').value.trim();
+  S.azure.endpoint = $('azEndpoint').value.trim();
+  S.azure.deployment = $('azDeployment').value.trim();
+  S.azure.version = $('azVersion').value.trim();
+}
+
+// Campos de texto disparam 'input' a cada tecla, então S está sempre atual quando
+// o usuário troca de provedor/motor — basta re-sincronizar a UI a partir de S.
+$('cfg').addEventListener('input', e => {
+  if (e.target.id === 'provider' || e.target.id === 'engine') {
+    S.provider = $('provider').value; S.engine = $('engine').value;
+    syncToUI();
+  } else {
+    captureUI();
+    if (e.target.id === 'diar') syncToUI();
+  }
+  localStorage.setItem(LS, JSON.stringify(S));
+  showReady();                                     // re-estima com a nova configuração
+});
+
+// ---- checagem de WebGPU -----------------------------------------------------
+(async () => {
+  const fallback = msg => {
+    $('gpu').textContent = msg; $('gpu').className = 'badge warn';
+    $('device').querySelector('option[value=webgpu]').disabled = true;
+    if (S.device === 'webgpu') { S.device = 'wasm'; $('device').value = 'wasm'; localStorage.setItem(LS, JSON.stringify(S)); }
+  };
+  if (!navigator.gpu) return fallback('WebGPU indisponível');
+  const a = await navigator.gpu.requestAdapter().catch(() => null);
+  if (!a) return fallback('WebGPU sem adaptador');
+  $('gpu').textContent = 'WebGPU OK';
+})();
+
+// ---- entrada de áudio -------------------------------------------------------
+let audio = null, audioName = '', sourceBlob = null, result = null, running = false;
+
+function decodeFail(err) {
+  // Invalida o áudio anterior: sem isso o Transcrever seguiria ativo e rodaria o arquivo velho.
+  audio = null; sourceBlob = null; audioName = '';
+  $('run').disabled = true; $('out').hidden = true;
+  progress('Erro ao ler o arquivo', 0);
+  log(`Não foi possível ler o áudio deste arquivo — formato não suportado ou corrompido. (${err.message})`, 'err');
+}
+
+async function decode(blob, name) {
+  if (running) return log('Execução em andamento — aguarde terminar para carregar outro áudio.', 'warn');
+  const ctx = new AudioContext({ sampleRate: SR });
+  const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
+  await ctx.close();
+  audio = buf.getChannelData(0);
+  audioName = name;
+  sourceBlob = blob;                               // guardado para envio direto à API quando couber
+  $('run').disabled = false;
+  $('out').hidden = true;
+  showReady();
+}
+
+$('file').onchange = e => e.target.files[0] && decode(e.target.files[0], e.target.files[0].name).catch(decodeFail);
+
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => {
+  e.preventDefault();
+  const f = e.dataTransfer.files?.[0];
+  if (f) decode(f, f.name).catch(decodeFail);
+});
+
+// URL direta de mídia (funciona quando o servidor permite CORS; YouTube não permite)
+const EXT_BY_MIME = {
+  'audio/mpeg': '.mp3', 'audio/mp4': '.m4a', 'video/mp4': '.mp4', 'audio/wav': '.wav',
+  'audio/x-wav': '.wav', 'audio/ogg': '.ogg', 'audio/webm': '.webm', 'video/webm': '.webm',
+  'audio/flac': '.flac', 'audio/aac': '.aac',
+};
+async function loadUrl() {
+  if (running) return;                             // não sequestrar a barra de uma execução em curso
+  const u = $('url').value.trim();
+  if (!u) return;
+  if (/youtube\.com|youtu\.be/i.test(u))
+    return log('YouTube não entrega o áudio ao navegador (sem CORS + streams cifrados) — exigiria um servidor. Por ora: yt-dlp -x "URL" e carregue o arquivo gerado.', 'warn');
+  try {
+    progress('Baixando URL', null, u.slice(0, 80));
+    const res = await fetch(u);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const total = +res.headers.get('content-length') || 0;
+    let blob;
+    if (total && res.body) {                       // com content-length dá para mostrar %
+      const parts = []; let got = 0;
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value); got += value.length;
+        progress('Baixando URL', got / total * 100, `${MB(got)} / ${MB(total)}`);
+      }
+      blob = new Blob(parts, { type: (res.headers.get('content-type') ?? '').split(';')[0] });
+    } else blob = await res.blob();
+    let name = decodeURIComponent(new URL(u, location.href).pathname.split('/').pop() || '') || 'audio-url';
+    if (!/\.[a-z0-9]{2,4}$/i.test(name)) name += EXT_BY_MIME[blob.type] ?? '';
+    await decode(blob, name).catch(decodeFail);
+  } catch (e) {
+    progress('Erro', 0);
+    log(e.name === 'TypeError' && /fetch/i.test(e.message)
+      ? 'O servidor dessa URL não permite acesso de navegador (CORS). Baixe o arquivo e carregue manualmente.'
+      : 'Falha ao baixar: ' + e.message, 'err');
+  }
+}
+$('loadUrl').onclick = loadUrl;
+$('url').addEventListener('keydown', e => { if (e.key === 'Enter') loadUrl(); });
+
+let recorder = null;
+$('rec').onclick = async () => {
+  if (recorder) { recorder.stop(); return; }
+  if (running) return;
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (e) { return log('Microfone indisponível: ' + e.message + ' (a página precisa estar em https:// ou http://localhost)', 'err'); }
+  const chunks = [];
+  recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = e => chunks.push(e.data);
+  recorder.onstop = async () => {
+    stream.getTracks().forEach(t => t.stop());
+    const mime = recorder.mimeType || 'audio/webm';
+    recorder = null; $('rec').textContent = '● Gravar do microfone';
+    await decode(new Blob(chunks, { type: mime }), 'gravacao.' + (mime.includes('ogg') ? 'ogg' : 'webm')).catch(decodeFail);
+  };
+  recorder.start();
+  $('rec').textContent = '■ Parar gravação';
+};
+
+// ---- carregamento dos modelos (motor local + diarizador) --------------------
+// Soma o progresso de TODOS os arquivos em voo — senão cada arquivo sobrescreve o
+// anterior e a barra fica pulando de 90% para 0%.
+const files = new Map();
+function onProgress(p) {
+  if (p.status === 'initiate') files.set(p.file, { loaded: 0, total: 0 });
+  else if (p.status === 'progress') files.set(p.file, { loaded: p.loaded, total: p.total || p.loaded });
+  else if (p.status === 'done') { const f = files.get(p.file); if (f) f.loaded = f.total; }
+  else return;
+
+  let loaded = 0, total = 0;
+  for (const f of files.values()) { loaded += f.loaded; total += f.total; }
+  if (!total) return;
+  progress('Baixando modelo', loaded / total * 100, `${MB(loaded)} / ${MB(total)}`);
+}
+
+let asr = null, asrKey = '', segProc = null, segModel = null;
+
+async function loadASR(modelId, device) {
+  const key = `${modelId}|${device}`;
+  if (asrKey === key) return;
+  files.clear();
+  progress('Carregando modelo', null, modelId);
+  asr = await pipeline('automatic-speech-recognition', modelId, {
+    device,
+    // encoder em fp32 (estabilidade numérica), decoder quantizado (memória/velocidade)
+    dtype: { encoder_model: 'fp32', decoder_model_merged: device === 'webgpu' ? 'q4' : 'q8' },
+    progress_callback: onProgress,
+  });
+  asrKey = key;
+}
+
+async function loadDiarizer() {
+  if (segModel) return;
+  files.clear();
+  progress('Carregando diarizador', null, 'pyannote-segmentation-3.0');
+  const id = 'onnx-community/pyannote-segmentation-3.0';
+  segProc = await AutoProcessor.from_pretrained(id);
+  segModel = await AutoModelForAudioFrameClassification.from_pretrained(id, { dtype: 'fp32', progress_callback: onProgress });
+}
+
+// ---- diarização (sempre local, mesmo com ASR remoto) ------------------------
+async function diarize() {
+  const dur = audio.length / SR, rate = RATES['diar'];
+  progress('Diarizando', null, `${dur.toFixed(0)}s de áudio` + (rate ? ` · ~${fmtDur(dur / rate)}` : ''));
+  await new Promise(r => requestAnimationFrame(r));   // deixa a barra pintar antes do forward travar a thread
+  const inputs = await segProc(audio);
+  const { logits } = await segModel(inputs);
+  // id 0 é NO_SPEAKER (silêncio) e ids 4+ são classes powerset de fala sobreposta
+  // (SPEAKERS_1_AND_2…) — nenhum é locutor real. Descartados, a palavra que cair
+  // nesses trechos vai para o segmento de locutor único mais próximo em buildTurns.
+  const segments = segProc.post_process_speaker_diarization(logits, audio.length)[0]
+    .map(s => ({ ...s, label: segModel.config.id2label[s.id] }))
+    .filter(s => s.confidence > 0.5 && /^SPEAKER_\d+$/.test(s.label));
+  log(segments.length ? `${segments.length} segmentos de fala.`
+                      : 'Nenhum locutor detectado — o texto sai sem separação por locutor.', segments.length ? '' : 'warn');
+  return segments;
+}
+
+// ---- ASR local (transformers.js) -------------------------------------------
+// O pipeline ASR aplica o stride dos DOIS lados da janela: avanço real = 30 − 2×5 = 20s.
+const CHUNK_S = 30, STRIDE_S = 5, STEP_S = CHUNK_S - 2 * STRIDE_S;
+
+async function localTranscribe(cfg) {
+  const duration = audio.length / SR, ts = performance.now();
+  // Progresso ancorado no tempo de áudio já consumido. `on_finalize` (fim de cada
+  // janela) é o único sinal confiável — com return_timestamps:'word' o modelo não
+  // emite tokens de timestamp, então on_chunk_start nunca dispararia. O contador
+  // de tokens dá movimento dentro da janela, limitado ao teto dela.
+  let chunks = 0, floorT = 0, curT = 0, tokens = 0, text = '';
+  const bump = t => {
+    curT = Math.max(curT, Math.min(t, duration));
+    const el = (performance.now() - ts) / 1000;
+    const eta = curT > 3 && el > 3 ? ` · faltam ~${fmtDur((duration - curT) * el / curT)}` : '';
+    progress('Transcrevendo', curT / duration * 100,
+      `${fmt(curT)} / ${fmt(duration)} · ${(tokens / el).toFixed(1)} tok/s${eta}`);
+  };
+  const streamer = new WhisperTextStreamer(asr.tokenizer, {
+    time_precision: (asr.processor.feature_extractor.config.chunk_length ?? 30) /
+                    (asr.model.config.max_source_positions ?? 1500),
+    token_callback_function: () => { tokens++; bump(Math.min(curT + 0.2, floorT + CHUNK_S * 0.95)); },
+    callback_function: s => { text += s; $('live').textContent = text.slice(-400); },
+    on_finalize: () => { chunks++; floorT = STEP_S * chunks; bump(floorT); },
+  });
+
+  const out = await asr(audio, {
+    return_timestamps: 'word',
+    chunk_length_s: CHUNK_S,
+    stride_length_s: STRIDE_S,
+    streamer,
+    ...(cfg.lang ? { language: cfg.lang, task: 'transcribe' } : {}),
+  });
+  return { words: out.chunks ?? [], text: out.text };
+}
+
+// ---- ASR remoto (OpenAI / Groq / Azure / servidor compatível) ---------------
+// Envia o arquivo original quando cabe no limite (~25MB); senão fatia o PCM já
+// decodificado em pedaços de ~10min de WAV 16kHz mono, cortando no ponto mais
+// silencioso perto da fronteira para não partir palavra ao meio.
+class ApiError extends Error {
+  constructor(status, body) { super(`HTTP ${status}: ${String(body).slice(0, 400)}`); this.status = status; }
+}
+
+function urlFor(p) {
+  if (p === 'azure')
+    return `${S.azure.endpoint.replace(/\/+$/, '')}/openai/deployments/${encodeURIComponent(S.azure.deployment)}/audio/transcriptions?api-version=${encodeURIComponent(S.azure.version)}`;
+  const base = p === 'custom' ? S.custom.base.replace(/\/+$/, '') : PROVIDERS[p].base;
+  return base + '/audio/transcriptions';
+}
+
+function cfgSnapshot() {
+  const p = S.provider;
+  return {
+    engine: S.engine, device: S.device, localModel: S.model,
+    lang: S.lang, diar: S.diar, ctx: S.ctx.trim(),
+    provider: p, key: (S[p].key ?? '').trim(),
+    model: p === 'azure' ? S.azure.deployment : (S[p].model ?? '').trim(),
+    url: S.engine === 'remote' ? urlFor(p) : null,
+  };
+}
+
+function pcmToWav(f32) {
+  const n = f32.length, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, SR, true); v.setUint32(28, SR * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) { const s = Math.max(-1, Math.min(1, f32[i])); v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true); }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+// Janela de 0.2s mais silenciosa (menor energia) em t±20s — ponto de corte seguro.
+function quietestNear(t) {
+  const win = Math.round(0.2 * SR);
+  const a = Math.max(0, Math.round((t - 20) * SR)), z = Math.min(audio.length - win, Math.round((t + 20) * SR));
+  let best = t, bestE = Infinity;
+  for (let s = a; s < z; s += win >> 1) {
+    let e = 0;
+    for (let i = s; i < s + win; i += 4) e += audio[i] * audio[i];
+    if (e < bestE) { bestE = e; best = (s + win / 2) / SR; }
+  }
+  return best;
+}
+
+const REMOTE_PIECE_S = 600;                        // 600s WAV 16kHz mono ≈ 19MB < limite de 25MB
+
+function planWavPieces() {
+  const dur = audio.length / SR, cuts = [];
+  for (let t = REMOTE_PIECE_S; t < dur - 60; t += REMOTE_PIECE_S) cuts.push(quietestNear(t));
+  const b = [0, ...cuts, dur];
+  const pieces = [];
+  for (let i = 0; i + 1 < b.length; i++) {
+    const s = Math.round(b[i] * SR), e = Math.round(b[i + 1] * SR);
+    // make() adia a codificação WAV para a hora do envio (não segura tudo na memória)
+    pieces.push({ off: b[i], name: `parte-${i + 1}.wav`, make: () => pcmToWav(audio.subarray(s, e)) });
+  }
+  return pieces;
+}
+
+async function apiCall(cfg, blob, name, wantWords) {
+  const fd = new FormData();
+  fd.append('file', blob, name);
+  if (cfg.provider !== 'azure') fd.append('model', cfg.model);   // no Azure o deployment vai na URL
+  if (cfg.lang) fd.append('language', cfg.lang);
+  if (cfg.ctx) fd.append('prompt', cfg.ctx);
+  fd.append('response_format', wantWords ? 'verbose_json' : 'json');
+  if (wantWords) { fd.append('timestamp_granularities[]', 'word'); fd.append('timestamp_granularities[]', 'segment'); }
+  const headers = cfg.provider === 'azure'
+    ? { 'api-key': cfg.key }
+    : (cfg.key ? { 'Authorization': 'Bearer ' + cfg.key } : {});
+  const res = await fetch(cfg.url, { method: 'POST', headers, body: fd });
+  if (!res.ok) throw new ApiError(res.status, await res.text().catch(() => ''));
+  return res.json();
+}
+
+async function remoteTranscribe(cfg) {
+  let pieces = (sourceBlob && sourceBlob.size <= 24 * 1048576)
+    ? [{ off: 0, name: audioName || 'audio', blob: sourceBlob, orig: true }]
+    : planWavPieces();
+  // gpt-4o-transcribe* não aceita verbose_json (sem timestamps de palavra → sem diarização)
+  let wantWords = !/gpt-4o/i.test(cfg.model);
+  const words = []; let text = '';
+  const dur = audio.length / SR, tsR = performance.now(), r0 = RATES[rateKey('asr', cfg)];
+
+  for (let i = 0; i < pieces.length; i++) {
+    const pc = pieces[i];
+    // ETA ancorada no áudio já processado; sem histórico na 1ª parte, usa a vazão aprendida
+    const done = pc.off, el = (performance.now() - tsR) / 1000;
+    const eta = done > 0 && el > 1 ? (dur - done) * el / done : (r0 ? Math.max(2, dur / r0 - el) : null);
+    progress('Transcrevendo via API', pieces.length > 1 ? done / dur * 100 : null,
+      `parte ${i + 1}/${pieces.length}` + (eta ? ` · faltam ~${fmtDur(eta)}` : ''));
+    const blob = pc.blob ?? pc.make();
+    let r;
+    try {
+      try { r = await apiCall(cfg, blob, pc.name, wantWords); }
+      catch (e) {
+        // servidor pode recusar verbose_json/word — tenta de novo sem timestamps
+        if (e instanceof ApiError && e.status === 400 && wantWords) {
+          wantWords = false;
+          log('Provedor recusou verbose_json; repetindo sem timestamps de palavra.', 'warn');
+          r = await apiCall(cfg, blob, pc.name, false);
+        } else throw e;
+      }
+    } catch (e) {
+      // formato/tamanho do arquivo original recusado — refaz tudo como WAV fatiado
+      if (pc.orig && e instanceof ApiError && [400, 413, 415, 422].includes(e.status)) {
+        log(`Provedor recusou o arquivo original (${e.status}); reenviando como WAV 16kHz mono…`, 'warn');
+        pieces = planWavPieces(); i = -1; words.length = 0; text = '';
+        wantWords = !/gpt-4o/i.test(cfg.model);    // o 400 pode ter sido do arquivo, não do verbose_json
+        continue;
+      }
+      throw e;
+    }
+    const off = pc.off;
+    if (r.words?.length) for (const w of r.words) words.push({ text: ' ' + w.word, timestamp: [w.start + off, w.end + off] });
+    else if (r.segments?.length) for (const g of r.segments) words.push({ text: ' ' + String(g.text).trim(), timestamp: [g.start + off, g.end + off] });
+    text += (text ? ' ' : '') + (r.text ?? '').trim();
+    $('live').textContent = text.slice(-400);
+  }
+  return { words: words.length ? words : null, text };
+}
+
+// ---- palavras + segmentos de locutor → turnos -------------------------------
+// Casa cada palavra (com timestamp) ao segmento de locutor que cobre seu ponto
+// médio; sem cobertura exata, usa o segmento de centro mais próximo. Agrupa em
+// turnos, quebrando por troca de locutor, pausa longa ou turno comprido demais
+// (legibilidade e legendas SRT/VTT decentes).
+function buildTurns(words, segments) {
+  const turns = [];
+  for (const w of words) {
+    const [s, e] = w.timestamp;
+    if (s == null) continue;
+    const mid = e == null ? s : (s + e) / 2;
+    let spk = null;
+    if (segments?.length) {
+      const seg = segments.find(g => mid >= g.start && mid <= g.end)
+        ?? segments.reduce((a, b) => Math.abs((b.start + b.end) / 2 - mid) < Math.abs((a.start + a.end) / 2 - mid) ? b : a);
+      spk = seg.label;
+    }
+    const last = turns.at(-1);
+    const gap = last ? s - last.end : 0, dur = last ? s - last.start : 0;
+    if (last && last.speaker === spk && gap < 1.2 && dur < 45 && !(dur > 25 && gap > 0.4)) {
+      last.text += w.text; last.end = e ?? s;
+    } else {
+      turns.push({ speaker: spk, start: s, end: e ?? s, text: w.text.trimStart() });
+    }
+  }
+  return turns;
+}
+
+// ---- pipeline ---------------------------------------------------------------
+$('run').onclick = async () => {
+  if (running || !audio) return;
+  if (recorder) return log('Pare a gravação antes de transcrever.', 'warn');
+  captureUI();
+  const cfg = cfgSnapshot();
+
+  if (cfg.engine === 'remote') {                   // validação antes de qualquer trabalho
+    $('log').textContent = '';
+    const falta = (msg, el) => { progress('Configuração incompleta', 0); log(msg, 'err'); el?.focus(); };
+    if (PROVIDERS[cfg.provider].chave && !cfg.key) return falta('Informe a API key do provedor.', $('apiKey'));
+    if (cfg.provider === 'azure' && (!S.azure.endpoint || !S.azure.deployment)) return falta('Preencha endpoint e deployment do Azure.', $('azEndpoint'));
+    if (cfg.provider === 'custom' && !/^https?:\/\//.test(S.custom.base)) return falta('Informe a URL base do servidor (ex.: http://localhost:8000/v1).', $('baseUrl'));
+    if (cfg.provider !== 'azure' && !cfg.model) return falta('Informe o modelo.', $('rModel'));
+  }
+
+  $('run').disabled = true; running = true;
+  $('file').disabled = $('rec').disabled = $('loadUrl').disabled = $('url').disabled = true;
+  $('log').textContent = ''; $('live').textContent = ''; $('out').hidden = true;
+  const t0 = performance.now();
+  const duration = audio.length / SR;
+  try {
+    let segments = null;
+    if (cfg.diar) {
+      await loadDiarizer();
+      const td = performance.now();
+      segments = await diarize();
+      learnRate('diar', duration, (performance.now() - td) / 1000);
+    }
+
+    if (cfg.engine === 'local') await loadASR(cfg.localModel, cfg.device);
+    const ta = performance.now();                  // mede só a transcrição, sem download/compilação
+    const res = cfg.engine === 'local' ? await localTranscribe(cfg) : await remoteTranscribe(cfg);
+    learnRate(rateKey('asr', cfg), duration, (performance.now() - ta) / 1000);
+
+    let turns;
+    if (res.words?.length) {
+      turns = buildTurns(res.words, segments);
+    } else {
+      turns = [{ speaker: null, start: 0, end: duration, text: (res.text ?? '').trim() }];
+      if (cfg.diar) log('O modelo remoto não retornou timestamps — diarização não pôde ser aplicada. Use whisper-1, Groq ou um servidor com verbose_json.', 'warn');
+    }
+
+    names = {};                                    // renomeações valem por execução
+    lastTurns = turns; lastSecs = (performance.now() - t0) / 1000;
+    result = {
+      file: audioName, engine: cfg.engine,
+      ...(cfg.engine === 'remote' ? { provider: cfg.provider } : {}),
+      model: cfg.engine === 'local' ? cfg.localModel : cfg.model,
+      language: cfg.lang || 'auto', duration,
+      text: res.text, turns,
+    };
+    render();
+    progress('Concluído', 100);
+    log('Concluído.');                             // #log tem aria-live: anuncia o fim
+    $('live').textContent = '';
+  } catch (e) {
+    progress('Erro', 0);
+    log(friendly(e), 'err');
+    console.error(e);
+  } finally {
+    $('run').disabled = false; running = false;
+    $('file').disabled = $('rec').disabled = $('loadUrl').disabled = $('url').disabled = false;
+  }
+};
+
+function friendly(e) {
+  if (e instanceof ApiError) {
+    if (e.status === 401 || e.status === 403) return `Chave recusada (${e.status}). Confira a API key. ${e.message}`;
+    if (e.status === 404) return `Endpoint não encontrado (404) — confira URL/deployment/api-version. ${e.message}`;
+    if (e.status === 413) return `Arquivo grande demais para o provedor (413). ${e.message}`;
+    if (e.status === 429) return `Limite de requisições ou quota esgotada (429). ${e.message}`;
+    return e.message;
+  }
+  if (e.name === 'TypeError' && /fetch|network/i.test(e.message))
+    return 'Falha de rede ou CORS. Confira a conexão e a URL; servidor local precisa estar no ar e responder CORS ' +
+           '(OpenAI, Groq e Azure aceitam chamadas de navegador normalmente).';
+  return e.stack || e.message;
+}
+
+// ---- resultado: render, renomear locutor, exports ---------------------------
+let names = {}, lastTurns = null, lastSecs = 0;
+const disp = s => s == null ? '—' : (names[s] ?? s.replace('SPEAKER_', 'Locutor '));
+
+function render() {
+  const turns = lastTurns;
+  const spks = [...new Set(turns.map(t => t.speaker).filter(s => s != null))];
+  const duration = audio.length / SR;
+  $('stats').textContent = `${turns.length} turno(s)` +
+    (spks.length ? ` · ${spks.length} locutor(es)` : '') +
+    ` · ${lastSecs.toFixed(1)}s de processamento · ${(duration / lastSecs).toFixed(1)}x tempo real`;
+  $('turns').innerHTML = turns.map(t => `
+    <div class="turn">
+      <div>
+        ${t.speaker != null
+          ? `<button class="spk" data-spk="${esc(t.speaker)}" title="Clique para renomear"
+               style="color:${SPEAKER_COLORS[spks.indexOf(t.speaker) % SPEAKER_COLORS.length]}">${esc(disp(t.speaker))}</button>`
+          : ''}
+        <div class="ts">${fmt(t.start)}–${fmt(t.end)}</div>
+      </div>
+      <div>${esc(t.text)}</div>
+    </div>`).join('');
+  $('out').hidden = false;
+}
+
+$('turns').onclick = e => {
+  const el = e.target.closest('.spk');
+  if (!el) return;
+  const orig = el.dataset.spk;
+  const v = prompt('Nome do locutor:', disp(orig));
+  if (v != null && v.trim()) { names[orig] = v.trim(); render(); }
+};
+
+const baseName = () => (audioName || 'transcricao').replace(/\.[^.]+$/, '');
+const txtOut = () => lastTurns.map(t =>
+  `[${fmt(t.start)}]${t.speaker != null ? ' ' + disp(t.speaker) + ':' : ''} ${t.text.trim()}`).join('\n');
+
+function toSub(sep, vtt) {
+  const cues = lastTurns.map((t, i) =>
+    `${vtt ? '' : (i + 1) + '\n'}${tStamp(t.start, sep)} --> ${tStamp(Math.max(t.end, t.start + 0.5), sep)}\n` +
+    `${t.speaker != null ? disp(t.speaker) + ': ' : ''}${t.text.trim()}`);
+  return (vtt ? 'WEBVTT\n\n' : '') + cues.join('\n\n') + '\n';
+}
+
+function flashBtn(b, t) {                          // reentrante: guarda o rótulo uma vez e cancela o timer pendente
+  b.dataset.label ??= b.textContent;
+  clearTimeout(+b.dataset.tid || 0);
+  b.textContent = t;
+  b.dataset.tid = setTimeout(() => { b.textContent = b.dataset.label; }, 1500);
+}
+$('copy').onclick = () => navigator.clipboard.writeText(txtOut())
+  .then(() => flashBtn($('copy'), 'Copiado!'), () => flashBtn($('copy'), 'Falhou'));
+$('txt').onclick  = () => dl(baseName() + '.txt', txtOut(), 'text/plain');
+$('srt').onclick  = () => dl(baseName() + '.srt', toSub(',', false), 'text/plain');
+$('vtt').onclick  = () => dl(baseName() + '.vtt', toSub('.', true), 'text/vtt');
+$('json').onclick = () => dl(baseName() + '.json', JSON.stringify({
+  ...result,
+  speakers: Object.fromEntries([...new Set(lastTurns.map(t => t.speaker).filter(s => s != null))].map(s => [s, disp(s)])),
+  turns: lastTurns.map(t => ({ ...t, name: t.speaker != null ? disp(t.speaker) : null })),
+}, null, 2), 'application/json');
+
+// ---- init -------------------------------------------------------------------
+syncToUI();
+</script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+# amostras de áudio e saídas de teste
+*.mp3
+*.m4a
+*.wav
+*.ogg
+*.webm
+*.flac
+*.mp4
+*.srt
+*.vtt
+transcricao*.json
+
+# sistema / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
