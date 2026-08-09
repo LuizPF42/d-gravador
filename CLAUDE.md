@@ -1,23 +1,33 @@
 # WebGPU Transcribe — notas para agentes
 
-## Estado em 08/08/2026
+## Estado em 09/08/2026
 
-Funcionando de ponta a ponta, verificado no Chrome com WebGPU numa RTX 3060: clipe de 90s com troca de locutor saiu em 5 turnos, 2 locutores, troca marcada em 00:15,5 contra 00:15 reais, 31s de processamento a 2,9× tempo real.
+Funcionando de ponta a ponta, verificado no Chrome com WebGPU numa RTX 3060: clipe de 90s com troca de locutor saiu em 5 turnos, 2 locutores, troca marcada em 00:15,5 contra 00:15 reais, a 2,0× tempo real, com a página respondendo o tempo todo.
 
 Aberto, em ordem de valor:
 
 1. **Comparar small e large-v3-turbo em áudio real de reunião.** O `base` erra muito em nome próprio, sigla e jargão de pesquisa (`labidado` para Labdados, `Eranças` para heranças, `GF` para Gephi). O turbo custa 2749 MB de download e o small 559 MB, e ninguém mediu se o turbo compensa. A GPU fica em 9-27% com o `base`, então há folga de sobra.
 2. **O motor WhisperX nunca foi executado.** O código segue o contrato documentado da Replicate, mas não se sabe se o navegador consegue chamar `api.replicate.com` direto ou se a CORS bloqueia. Nenhuma linha desse caminho foi testada contra o serviço.
-3. **Nada roda em Web Worker.** Tudo ocupa a thread principal, com `yield_()` entre janelas. Em áudio longo a página fica pesada.
+3. ~~Web Worker~~ — feito em 09/08/2026.
 4. **Caractere quebrado ocasional** (`er�ança`): um multibyte partido entre dois tokens no timestamp por palavra. Um caso em 4911 palavras. Sem correção limpa conhecida.
 
 Áudios de teste da pessoa, duas reuniões reais de ~38 min, duas vozes cada:
 `C:\Users\user\Documents\Zoom\2026-05-21 11.24.54 …\audio1827336886.m4a` e
 `C:\Users\user\Documents\Zoom\2026-05-28 11.09.30 …\audio1247379605.m4a`.
 
-Aplicação de **arquivo único** (`index.html`): HTML + CSS + um módulo ES inline. Sem build, sem bundler, sem framework, sem dependência local. A única dependência é `@huggingface/transformers@3.7.6` pinada via CDN (jsdelivr). Manter assim, porque "abrir e funciona" é requisito, não acidente.
+Aplicação de **arquivo único** (`index.html`): HTML + CSS + dois scripts inline, um deles carregado como Web Worker por Blob. Sem build, sem bundler, sem framework, sem dependência local. A única dependência é `@huggingface/transformers@3.7.6` pinada via CDN (jsdelivr). Manter assim, porque "abrir e funciona" é requisito, não acidente.
 
 ## Arquitetura
+
+**Duas threads.** O `index.html` tem dois scripts: um `<script id="wsrc" type="text/plain">` com todo o trabalho pesado, e um `<script type="module">` só com interface. O primeiro vira um Worker por Blob (`URL.createObjectURL`), o que preserva a propriedade de arquivo único — o worker importa a biblioteca do CDN por URL absoluta, o que funciona mesmo com o script vindo de `blob:`.
+
+A thread principal só decodifica o áudio (Web Audio não existe em worker), transfere o PCM sem cópia e desenha. Medido com ping-pong de `MessagePort` durante uma execução completa: 11,2 milhões de amostras, pior bloqueio de **20 ms**, nenhum acima de 50 ms.
+
+> Cuidado ao medir responsividade pelo navegador: `requestAnimationFrame` e `setInterval` são congelados em aba de segundo plano, e isso me deu um falso "8,9 s de bloqueio". `MessageChannel` não sofre esse throttling.
+
+**Transcrição e diarização rodam em paralelo** (`Promise.all`), como no demo oficial. A diarização usa WASM e a transcrição local usa WebGPU, então uma ocupa a CPU enquanto a outra ocupa a GPU; com motor remoto, a diarização roda enquanto a rede trabalha. A estimativa do passo 4 reflete isso: o total é o da etapa mais lenta, não a soma. Duas barras de progresso, porque uma só seria disputada pelas duas etapas.
+
+O worker limita progresso e prévia a 10 mensagens por segundo por canal. Sem isso são milhares de mensagens por execução, uma por token gerado.
 
 Assistente de 5 passos (Modelo, Configurações, Arquivos, Estimativa, Confirmação) sobre um pipeline de duas passagens: **diarizar** e depois **transcrever**, com o casamento palavra→locutor no fim. É a mesma forma do WhisperX.
 
@@ -41,7 +51,7 @@ Nos motores `local` e `remote` a diarização roda **sempre no navegador**.
 
 - **Densidade de embedding é o que faz a clusterização funcionar**, mais do que qualquer limiar. Com um embedding por trecho de fala (0,15/s) nenhum `min_cluster_size` acerta os casos de teste; com janela deslizante de 2s (0,46/s) todos acertam. Foi o erro de origem: eu compensava a densidade baixa com heurísticas inventadas que só funcionavam nos casos fáceis.
 - Trechos curtos demais para embedding herdam o locutor do vizinho mais próximo no tempo.
-- `yield_()` a cada poucas janelas devolve a thread para a UI pintar.
+- `yield_()` a cada poucas janelas cede o event loop do worker, para as mensagens de progresso saírem e a etapa paralela ganhar vez.
 
 Validado num áudio real de reunião de 37,5 min: 2 locutores em 44%/40%, igual em automático e com `nspk=2`.
 

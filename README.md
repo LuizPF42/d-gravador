@@ -2,6 +2,8 @@
 
 Transcrição de áudio com diarização (quem disse o quê) em um único `index.html`. Sem build, sem servidor, sem dependência instalada. A interface é um assistente de 5 passos: Modelo, Configurações, Arquivos, Estimativa, Confirmação.
 
+Todo o processamento roda num Web Worker, então a página continua respondendo enquanto trabalha, e **transcrição e diarização rodam ao mesmo tempo**: o tempo total é o da etapa mais lenta, não a soma das duas.
+
 ## Três motores
 
 | Motor | Onde roda | Áudio sai da máquina | Custo |

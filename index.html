@@ -271,8 +271,10 @@
       <h2>Confirmação</h2>
       <div id="resumo"></div>
       <div style="margin-top:18px"><button id="run">Transcrever</button></div>
-      <div class="phase" style="margin-top:20px"><span id="phase">Pronto.</span><span id="pct"></span></div>
-      <div class="bar"><i id="prog"></i></div>
+      <div class="phase" id="linha-asr" style="margin-top:20px"><span id="phase-asr">Pronto.</span><span id="pct-asr"></span></div>
+      <div class="bar"><i id="prog-asr"></i></div>
+      <div class="phase" id="linha-diar" hidden><span id="phase-diar"></span><span id="pct-diar"></span></div>
+      <div class="bar"><i id="prog-diar"></i></div>
       <div id="live"></div>
       <p class="help" id="livehint" hidden>Prévia da janela sendo transcrita agora. O texto final é montado no fim, sem as sobreposições entre janelas.</p>
       <div id="log" role="log" aria-live="polite"></div>
@@ -292,453 +294,110 @@
   </section>
 </main>
 
-<script type="module">
+<script id="wsrc" type="text/plain">
+// ============================================================================
+// WORKER — todo o trabalho pesado. A thread principal só cuida da interface.
+// Carregado a partir de um Blob para o app continuar sendo um arquivo só.
+// ============================================================================
 import {
   pipeline, AutoProcessor, AutoModel, AutoModelForAudioFrameClassification, WhisperTextStreamer, env
 } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.6';
 
 env.allowLocalModels = false;                      // só modelos do HF Hub, cacheados pelo browser
 
-// ---- utilidades -------------------------------------------------------------
-const $ = id => document.getElementById(id);
-const esc = s => String(s).replace(/[&<"]/g, c => ({ '&':'&amp;', '<':'&lt;', '"':'&quot;' }[c]));
-const log = (m, cls='') => {                       // append de nó: #log é live region
-  const el = $('log');
-  el.append(Object.assign(document.createElement('span'), { className: cls, textContent: m + '\n' }));
-  el.scrollTop = 1e9;
-};
 const SR = 16000;
+const post = o => self.postMessage(o);
+const log = (m, cls = '') => post({ t: 'log', m, cls });
+// Progresso e prévia saem a cada token gerado. Sem limitar a taxa, um clipe curto
+// manda milhares de mensagens e a thread principal passa mais tempo redesenhando
+// texto do que respondendo: medido 8,9s de bloqueio no pior caso. 10 por segundo
+// por canal é imperceptível para quem olha e some do perfil.
+const ultimo = {};
+function prog(canal, label, pct, detalhe = '') {
+  const agora = performance.now();
+  if (pct != null && pct < 100 && agora - (ultimo[canal] ?? 0) < 100) return;
+  ultimo[canal] = agora;
+  post({ t: 'prog', canal, label, pct, detalhe });
+}
+let ultLive = 0;
+function live(text) {
+  const agora = performance.now();
+  if (agora - ultLive < 100) return;
+  ultLive = agora;
+  post({ t: 'live', text });
+}
 const fmt = t => { const ds = Math.round(t * 10);
   return `${String(Math.floor(ds / 600)).padStart(2, '0')}:${((ds % 600) / 10).toFixed(1).padStart(4, '0')}`; };
-const tStamp = (t, sep) => { t = Math.max(0, t); const p = (n, l=2) => String(n).padStart(l, '0');
-  return `${p(Math.floor(t/3600))}:${p(Math.floor(t/60)%60)}:${p(Math.floor(t)%60)}${sep}${p(Math.floor(t*1000)%1000,3)}`; };
-const MB = n => (n / 1048576).toFixed(0) + 'MB';
 const fmtDur = s => s >= 5400 ? `${(s / 3600).toFixed(1)}h` : s >= 90 ? `${Math.round(s / 60)}min` : `${Math.ceil(s)}s`;
-const yield_ = () => new Promise(r => setTimeout(r, 0));   // devolve a thread para a UI pintar
-const SPK_COLORS = [0,1,2,3,4,5].map(i => `var(--spk${i})`);
+const MB = n => (n / 1048576).toFixed(0) + 'MB';
+const yield_ = () => new Promise(r => setTimeout(r, 0));
 
-function dl(name, data, type) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([data], { type }));
-  a.download = name; a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-}
+let audio = null, sourceBlob = null, audioName = '';
 
-function progress(label, pct, detail = '') {
-  $('phase').innerHTML = `<b>${esc(label)}</b>${detail ? ' — ' + esc(detail) : ''}`;
-  const bar = $('prog');
-  if (pct == null) { bar.classList.add('indet'); $('pct').textContent = ''; return; }
-  bar.classList.remove('indet');
-  const p = Math.max(0, Math.min(100, pct));
-  bar.style.width = p + '%'; $('pct').textContent = p.toFixed(0) + '%';
-}
-
-// ---- configuração persistida ------------------------------------------------
-const LS = 'webgpu-transcribe.settings';
-// Preços de tabela em US$ por minuto de áudio, conferidos manualmente e sujeitos a
-// desatualizar. O usuário pode sobrescrever em configurações avançadas.
-const PRECO = {
-  'openai|whisper-1': 0.006, 'openai|gpt-4o-transcribe': 0.006, 'openai|gpt-4o-mini-transcribe': 0.003,
-  'groq|whisper-large-v3-turbo': 0.000667, 'groq|whisper-large-v3': 0.00185,
-  'azure|*': 0.006, 'custom|*': 0, 'whisperx|*': 0.0058,
-};
-const PROVIDERS = {
-  openai: { base: 'https://api.openai.com/v1', chave: true,
-    ajuda: 'Chave em platform.openai.com. O whisper-1 devolve timestamps por palavra, que a diarização local usa. Os modelos gpt-4o-transcribe são mais novos mas só devolvem texto corrido, então a separação de falantes não funciona com eles.' },
-  groq: { base: 'https://api.groq.com/openai/v1', chave: true,
-    ajuda: 'Chave em console.groq.com. É a opção mais barata e rápida entre as APIs, e devolve timestamps por palavra.' },
-  azure: { chave: true,
-    ajuda: 'Preencha o endpoint do seu recurso, o nome do deployment do Whisper e a api-version. Use uma versão preview: as GA datadas não devolvem timestamps por palavra e degradam a diarização.' },
-  custom: { chave: false,
-    ajuda: 'Qualquer servidor que exponha POST /audio/transcriptions no formato da OpenAI: speaches, faster-whisper-server, LocalAI, whisper.cpp server. O Ollama não faz transcrição de áudio, então use um desses ao lado dele.' },
-};
-const DEFAULTS = {
-  engine: 'local', model: 'onnx-community/whisper-base_timestamped', device: 'webgpu',
-  lang: 'pt', diar: true, nspk: 0, ctx: '', provider: 'openai', usdbrl: 5.50, preco: null, dec: 'auto',
-  openai: { key: '', model: 'whisper-1' },
-  groq:   { key: '', model: 'whisper-large-v3-turbo' },
-  // GA datadas (2024-06-01, 2024-10-21) não aceitam timestamp_granularities nem devolvem words.
-  azure:  { key: '', endpoint: '', deployment: 'whisper', version: '2025-01-01-preview' },
-  custom: { key: '', base: 'http://localhost:8000/v1', model: 'Systran/faster-whisper-large-v3' },
-  whisperx: { key: '', hf: '', base: 'https://api.replicate.com/v1' },
-};
-let saved = {};
-try { saved = JSON.parse(localStorage.getItem(LS) ?? '{}') || {}; } catch {}
-let S = { ...DEFAULTS, ...saved };
-for (const k of ['openai','groq','azure','custom','whisperx']) S[k] = { ...DEFAULTS[k], ...(S[k] ?? {}) };
-if (/^\d{4}-\d{2}-\d{2}$/.test(S.azure.version)) S.azure.version = DEFAULTS.azure.version;
-const save = () => localStorage.setItem(LS, JSON.stringify(S));
-
-// vazões aprendidas (s de áudio por s de parede), por configuração
-const LSR = 'webgpu-transcribe.rates';
-let RATES = {};
-try { RATES = JSON.parse(localStorage.getItem(LSR) ?? '{}') || {}; } catch {}
-// Chutes iniciais até haver histórico. O de diarização vem de medição real
-// (37,5 min diarizados em 28s numa CPU); os de ASR são conservadores.
-const RATE_PADRAO = {
-  diar: 60,
-  'asr|onnx-community/whisper-tiny_timestamped|webgpu': 12,
-  'asr|onnx-community/whisper-base_timestamped|webgpu': 8,
-  'asr|onnx-community/whisper-small_timestamped|webgpu': 4,
-  'asr|onnx-community/whisper-large-v3-turbo_timestamped|webgpu': 2,
-  wasm: 0.25,                                      // multiplicador quando o backend é CPU
-  api: 25, whisperx: 30,
-};
-function learnRate(key, audioS, wallS) {
-  if (wallS < 1 || audioS < 5) return;
-  RATES[key] = RATES[key] ? (RATES[key] + audioS / wallS) / 2 : audioS / wallS;
-  localStorage.setItem(LSR, JSON.stringify(RATES));
-}
-const rateKey = (stage, c) => stage === 'diar' ? 'diar'
-  : c.engine === 'local' ? `asr|${c.model}|${c.device}`
-  : c.engine === 'whisperx' ? 'whisperx' : `api|${c.provider}|${c.rmodel}`;
-function rateOf(stage, c) {                        // {r, aprendida}
-  const k = rateKey(stage, c);
-  if (RATES[k]) return { r: RATES[k], aprendida: true };
-  if (stage === 'diar') return { r: RATE_PADRAO.diar, aprendida: false };
-  if (c.engine === 'whisperx') return { r: RATE_PADRAO.whisperx, aprendida: false };
-  if (c.engine === 'remote') return { r: RATE_PADRAO.api, aprendida: false };
-  const base = RATE_PADRAO[`asr|${c.model}|webgpu`] ?? 6;
-  return { r: c.device === 'webgpu' ? base : base * RATE_PADRAO.wasm, aprendida: false };
-}
-
-function cfg() {
-  const p = S.provider;
-  const rmodel = p === 'azure' ? S.azure.deployment : (S[p]?.model ?? '').trim();
-  const precoTab = S.engine === 'whisperx' ? PRECO['whisperx|*']
-    : S.engine === 'local' ? 0 : (PRECO[`${p}|${rmodel}`] ?? PRECO[`${p}|*`] ?? 0);
-  return {
-    engine: S.engine, model: S.model, device: S.device, lang: S.lang,
-    diar: S.diar, nspk: +S.nspk || 0, ctx: (S.ctx ?? '').trim(),
-    provider: p, rmodel, key: (S[p]?.key ?? '').trim(),
-    preco: S.preco == null || S.preco === '' ? precoTab : +S.preco,
-    url: S.engine === 'remote' ? urlFor(p) : null,
+// Um agregador de download por canal: com ASR e diarizador carregando ao mesmo
+// tempo, um Map compartilhado misturaria os dois números.
+function mkProgress(canal) {
+  const files = new Map();
+  return p => {
+    if (p.status === 'initiate') files.set(p.file, { loaded: 0, total: 0 });
+    else if (p.status === 'progress') files.set(p.file, { loaded: p.loaded, total: p.total || p.loaded });
+    else if (p.status === 'done') { const f = files.get(p.file); if (f) f.loaded = f.total; }
+    else return;
+    let loaded = 0, total = 0;
+    for (const f of files.values()) { loaded += f.loaded; total += f.total; }
+    if (total) prog(canal, 'Baixando modelo', loaded / total * 100, `${MB(loaded)} / ${MB(total)}`);
   };
 }
-function urlFor(p) {
-  if (p === 'azure')
-    return `${S.azure.endpoint.replace(/\/+$/, '')}/openai/deployments/${encodeURIComponent(S.azure.deployment)}/audio/transcriptions?api-version=${encodeURIComponent(S.azure.version)}`;
-  const base = p === 'custom' ? S.custom.base.replace(/\/+$/, '') : PROVIDERS[p].base;
-  return base + '/audio/transcriptions';
-}
 
-// ---- navegação do wizard ----------------------------------------------------
-const TITULOS = ['Modelo', 'Configurações', 'Arquivos', 'Estimativa', 'Confirmação'];
-let passo = 1;
-function renderSteps() {
-  $('steps').innerHTML = TITULOS.map((t, i) => {
-    const n = i + 1, cls = n === passo ? 'on' : n < passo ? 'done' : '';
-    return `<div class="step ${cls}" data-jump="${n}" style="cursor:pointer">
-      <span class="num">${n < passo ? '✓' : n}</span>${esc(t)}</div>` +
-      (n < TITULOS.length ? '<span class="sep"></span>' : '');
-  }).join('');
-}
-function irPara(n) {
-  if (n > passo && !podeAvancar(passo)) return;
-  passo = n;
-  document.querySelectorAll('section[data-step]').forEach(s => { s.hidden = +s.dataset.step !== passo; });
-  renderSteps();
-  if (passo === 2) syncCfg();
-  if (passo === 4) renderEst();
-  if (passo === 5) renderResumo();
-  scrollTo({ top: 0, behavior: 'smooth' });
-}
-function podeAvancar(de) {
-  if (de === 2) {
-    const c = cfg();
-    if (c.engine === 'remote') {
-      if (PROVIDERS[c.provider].chave && !c.key) return aviso('Informe a API key do provedor.', $('apiKey'));
-      if (c.provider === 'azure' && (!S.azure.endpoint || !S.azure.deployment)) return aviso('Preencha endpoint e deployment do Azure.', $('azEndpoint'));
-      if (c.provider === 'custom' && !/^https?:\/\//.test(S.custom.base)) return aviso('Informe a URL base do servidor.', $('baseUrl'));
-      if (c.provider !== 'azure' && !c.rmodel) return aviso('Informe o modelo.', $('rModel'));
-    }
-    if (c.engine === 'whisperx') {
-      if (!S.whisperx.key) return aviso('Informe o token da Replicate.', $('wxKey'));
-      if (c.diar && !S.whisperx.hf) return aviso('O WhisperX exige o token do HuggingFace para diarizar.', $('hfKey'));
-    }
-  }
-  if (de === 3 && !audio) return aviso('Carregue um áudio antes de continuar.');
-  return true;
-}
-function aviso(msg, el) { alert(msg); el?.focus(); return false; }
-document.addEventListener('click', e => {
-  const go = e.target.closest('[data-go]'), jump = e.target.closest('[data-jump]');
-  if (go) irPara(+go.dataset.go);
-  else if (jump && +jump.dataset.jump < passo) irPara(+jump.dataset.jump);
-  const pick = e.target.closest('.card.pick');
-  if (pick) { S.engine = pick.dataset.engine; save(); marcarEngine(); }
-});
-function marcarEngine() {
-  document.querySelectorAll('.card.pick').forEach(c => c.classList.toggle('sel', c.dataset.engine === S.engine));
-}
+let asr = null, asrKey = '', segProc = null, segModel = null, embProc = null, embModel = null;
 
-// ---- passo 2: sincronizar controles ----------------------------------------
-function syncCfg() {
-  $('lang').value = S.lang; $('model').value = S.model; $('device').value = S.device;
-  $('diar').checked = S.diar; $('nspk').value = S.nspk; $('ctx').value = S.ctx;
-  $('provider').value = S.provider; $('usdbrl').value = S.usdbrl; $('dec').value = S.dec;
-  $('preco').value = S.preco ?? '';
-  $('preco').placeholder = String(cfg().preco);
-  const p = S.provider;
-  $('apiKey').value = S[p].key ?? ''; $('rModel').value = S[p].model ?? '';
-  $('rModel').setAttribute('list', 'dl-' + p);
-  $('baseUrl').value = S.custom.base;
-  $('azEndpoint').value = S.azure.endpoint; $('azDeployment').value = S.azure.deployment; $('azVersion').value = S.azure.version;
-  $('wxKey').value = S.whisperx.key; $('hfKey').value = S.whisperx.hf; $('wxBase').value = S.whisperx.base;
-  $('h-prov').textContent = PROVIDERS[p].ajuda;
-  const local = S.engine === 'local', rem = S.engine === 'remote', wx = S.engine === 'whisperx';
-  $('f-localmodel').hidden = !local; $('f-device').hidden = !local;
-  $('f-remote').hidden = !rem; $('f-wx').hidden = !wx;
-  $('f-base').hidden = !(rem && p === 'custom');
-  $('f-endpoint').hidden = $('f-deployment').hidden = $('f-apiver').hidden = !(rem && p === 'azure');
-  $('f-rmodel').hidden = !(rem && p !== 'azure');
-  $('nspk').disabled = !S.diar;
-  atualizaTamanho();
-}
-function atualizaTamanho() {
-  const mb = tamMB(S.model, S.device);
-  $('h-tam').textContent = mb ? `${mb} MB com a configuração atual (${S.device === 'webgpu' ? 'WebGPU' : 'CPU'}).` : '';
-}
-function captureCfg() {
-  S.lang = $('lang').value; S.model = $('model').value; S.device = $('device').value;
-  S.diar = $('diar').checked; S.nspk = $('nspk').value; S.ctx = $('ctx').value;
-  S.provider = $('provider').value; S.usdbrl = +$('usdbrl').value || DEFAULTS.usdbrl; S.dec = $('dec').value;
-  S.preco = $('preco').value === '' ? null : +$('preco').value;
-  const p = S.provider;
-  S[p].key = $('apiKey').value.trim();
-  if (p !== 'azure') S[p].model = $('rModel').value.trim();
-  S.custom.base = $('baseUrl').value.trim();
-  S.azure.endpoint = $('azEndpoint').value.trim(); S.azure.deployment = $('azDeployment').value.trim();
-  S.azure.version = $('azVersion').value.trim();
-  S.whisperx.key = $('wxKey').value.trim(); S.whisperx.hf = $('hfKey').value.trim();
-  S.whisperx.base = $('wxBase').value.trim();
-}
-document.querySelector('section[data-step="2"]').addEventListener('input', e => {
-  if (e.target.id === 'provider') { S.provider = $('provider').value; save(); syncCfg(); return; }
-  captureCfg(); save();
-  atualizaTamanho();                               // modelo e backend mudam o download
-  if (e.target.id === 'diar') syncCfg();
-});
-
-// ---- WebGPU -----------------------------------------------------------------
-(async () => {
-  const cai = msg => {
-    $('h-gpu').innerHTML = `<span class="warn">${msg}</span> A transcrição vai rodar em WASM (CPU), bem mais devagar.`;
-    $('device').querySelector('option[value=webgpu]').disabled = true;
-    if (S.device === 'webgpu') { S.device = 'wasm'; $('device').value = 'wasm'; save(); }
-  };
-  if (!navigator.gpu) return cai('WebGPU indisponível neste navegador.');
-  if (!await navigator.gpu.requestAdapter().catch(() => null)) cai('WebGPU sem adaptador de vídeo.');
-})();
-
-// ---- passo 3: entrada de áudio ---------------------------------------------
-let audio = null, audioName = '', sourceBlob = null, result = null, running = false;
-
-function decodeFail(err) {
-  audio = null; sourceBlob = null; audioName = '';
-  $('to4').disabled = true;
-  $('fileinfo').innerHTML = `<span class="err">Não foi possível ler o áudio deste arquivo, por formato não suportado ou arquivo corrompido. (${esc(err.message)})</span>`;
-}
-async function decode(blob, name) {
-  if (running) return;
-  $('fileinfo').textContent = 'Decodificando…';
-  const ctx = new AudioContext({ sampleRate: SR });
-  const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
-  await ctx.close();
-  audio = buf.getChannelData(0); audioName = name; sourceBlob = blob;
-  $('to4').disabled = false;
-  $('fileinfo').innerHTML = `<b>${esc(name)}</b> · ${fmtDur(audio.length / SR)} de áudio · ${MB(blob.size)}`;
-}
-$('file').onchange = e => e.target.files[0] && decode(e.target.files[0], e.target.files[0].name).catch(decodeFail);
-const drop = $('drop');
-drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
-drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-drop.addEventListener('drop', e => {
-  e.preventDefault(); drop.classList.remove('over');
-  const f = e.dataTransfer.files?.[0];
-  if (f) decode(f, f.name).catch(decodeFail);
-});
-
-const EXT_BY_MIME = { 'audio/mpeg':'.mp3','audio/mp4':'.m4a','video/mp4':'.mp4','audio/wav':'.wav',
-  'audio/x-wav':'.wav','audio/ogg':'.ogg','audio/webm':'.webm','video/webm':'.webm','audio/flac':'.flac','audio/aac':'.aac' };
-async function loadUrl() {
-  if (running) return;
-  const u = $('url').value.trim();
-  if (!u) return;
-  if (/youtube\.com|youtu\.be/i.test(u))
-    return void ($('fileinfo').innerHTML = '<span class="warn">YouTube não entrega o áudio ao navegador. Baixe com <code>yt-dlp -x "URL"</code> e carregue o arquivo.</span>');
-  try {
-    $('fileinfo').textContent = 'Baixando…';
-    const res = await fetch(u);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const total = +res.headers.get('content-length') || 0;
-    let blob;
-    if (total && res.body) {
-      const parts = []; let got = 0;
-      const reader = res.body.getReader();
-      for (;;) { const { done, value } = await reader.read(); if (done) break;
-        parts.push(value); got += value.length;
-        $('fileinfo').textContent = `Baixando… ${MB(got)} / ${MB(total)}`; }
-      blob = new Blob(parts, { type: (res.headers.get('content-type') ?? '').split(';')[0] });
-    } else blob = await res.blob();
-    let name = decodeURIComponent(new URL(u, location.href).pathname.split('/').pop() || '') || 'audio-url';
-    if (!/\.[a-z0-9]{2,4}$/i.test(name)) name += EXT_BY_MIME[blob.type] ?? '';
-    await decode(blob, name).catch(decodeFail);
-  } catch (e) {
-    $('fileinfo').innerHTML = `<span class="err">${e.name === 'TypeError' && /fetch/i.test(e.message)
-      ? 'O servidor dessa URL não permite acesso de navegador (CORS). Baixe o arquivo e carregue manualmente.'
-      : 'Falha ao baixar: ' + esc(e.message)}</span>`;
-  }
-}
-$('loadUrl').onclick = loadUrl;
-$('url').addEventListener('keydown', e => { if (e.key === 'Enter') loadUrl(); });
-
-let recorder = null;
-$('rec').onclick = async () => {
-  if (recorder) { recorder.stop(); return; }
-  if (running) return;
-  let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-  catch (e) { return void ($('fileinfo').innerHTML = `<span class="err">Microfone indisponível: ${esc(e.message)}. A página precisa estar em https:// ou http://localhost.</span>`); }
-  const chunks = [];
-  recorder = new MediaRecorder(stream);
-  recorder.ondataavailable = e => chunks.push(e.data);
-  recorder.onstop = async () => {
-    stream.getTracks().forEach(t => t.stop());
-    const mime = recorder.mimeType || 'audio/webm';
-    recorder = null; $('rec').textContent = '● Gravar do microfone';
-    await decode(new Blob(chunks, { type: mime }), 'gravacao.' + (mime.includes('ogg') ? 'ogg' : 'webm')).catch(decodeFail);
-  };
-  recorder.start(); $('rec').textContent = '■ Parar gravação';
-};
-
-// ---- passo 4: estimativa ----------------------------------------------------
-function estimar() {
-  const c = cfg(), dur = audio.length / SR;
-  const partes = [];
-  let total = 0, algumChute = false;
-  if (c.diar && c.engine !== 'whisperx') {
-    const { r, aprendida } = rateOf('diar', c);
-    partes.push({ nome: 'Diarização (local)', s: dur / r, aprendida });
-    total += dur / r; algumChute ||= !aprendida;
-  }
-  const { r, aprendida } = rateOf('asr', c);
-  partes.push({ nome: c.engine === 'local' ? 'Transcrição (navegador)' : 'Transcrição (nuvem)', s: dur / r, aprendida });
-  total += dur / r; algumChute ||= !aprendida;
-  const custoUSD = c.engine === 'local' ? 0 : c.preco * (dur / 60);
-  return { dur, partes, total, custoUSD, algumChute, c };
-}
-function renderEst() {
-  const { dur, partes, total, custoUSD, algumChute, c } = estimar();
-  const nomeMotor = c.engine === 'local' ? `Navegador · ${c.model.split('/')[1].replace('_timestamped','')} · ${c.device.toUpperCase()}`
-    : c.engine === 'whisperx' ? 'WhisperX na Replicate (GPU)' : `API ${c.provider} · ${c.rmodel}`;
-  const brl = custoUSD * (S.usdbrl || 0);
-  $('est').innerHTML = `
-    <p class="kv">Motor: <b>${esc(nomeMotor)}</b> · 1 arquivo · ${fmtDur(dur)} de áudio</p>
-    <p class="kv" style="margin-top:12px"><b>Tempo estimado:</b> ${fmtDur(total)}</p>
-    <p class="kv"><b>Custo estimado:</b> ${custoUSD ? `US$ ${custoUSD.toFixed(3)}${brl ? ` (R$ ${brl.toFixed(2)})` : ''}` : 'R$ 0,00 — roda na sua máquina'}</p>
-    <p class="help">${algumChute
-      ? 'Ainda não há histórico para esta configuração, então o tempo é um chute inicial. Depois da primeira execução o app passa a usar a velocidade real medida na sua máquina.'
-      : 'Tempo calculado a partir da velocidade real medida nas suas execuções anteriores com esta configuração.'}
-      ${custoUSD ? 'O custo usa o preço de tabela do provedor, que pode estar desatualizado, e ignora cold start. Confira antes de rodar volume grande.' : ''}</p>
-    <details style="margin-top:12px"><summary>Detalhes do cálculo</summary>
-      <table style="font-size:13px;border-collapse:collapse;margin-top:8px">
-        ${partes.map(p => `<tr><td style="padding:3px 18px 3px 0">${esc(p.nome)}</td>
-          <td style="padding:3px 18px 3px 0"><b>${fmtDur(p.s)}</b></td>
-          <td style="color:var(--mut)">${p.aprendida ? 'velocidade medida' : 'estimativa inicial'} · ${(dur / p.s).toFixed(1)}× tempo real</td></tr>`).join('')}
-        ${custoUSD ? `<tr><td style="padding:3px 18px 3px 0">Preço</td><td colspan="2">US$ ${c.preco}/min × ${(dur / 60).toFixed(1)} min</td></tr>` : ''}
-      </table>
-      <p class="help">O download dos modelos na primeira execução não entra na conta e pode levar alguns minutos.</p>
-    </details>`;
-}
-function renderResumo() {
-  const { c } = estimar(), dur = audio.length / SR;
-  $('resumo').innerHTML = `
-    <p class="kv"><b>Arquivo:</b> ${esc(audioName)} (${fmtDur(dur)})</p>
-    <p class="kv"><b>Motor:</b> ${c.engine === 'local' ? 'Navegador, offline' : c.engine === 'whisperx' ? 'WhisperX na Replicate' : `API ${c.provider}`}</p>
-    <p class="kv"><b>Idioma:</b> ${$('lang').selectedOptions[0].textContent}</p>
-    <p class="kv"><b>Diarização:</b> ${c.diar ? (c.nspk ? `ligada, ${c.nspk} falantes` : 'ligada, número de falantes automático') : 'desligada'}</p>
-    ${c.engine !== 'local' ? '<p class="kv warn">O áudio será enviado ao provedor escolhido.</p>' : ''}`;
-}
-
-// ---- modelos ----------------------------------------------------------------
-const files = new Map();
-function onProgress(p) {                           // soma todos os arquivos em voo
-  if (p.status === 'initiate') files.set(p.file, { loaded: 0, total: 0 });
-  else if (p.status === 'progress') files.set(p.file, { loaded: p.loaded, total: p.total || p.loaded });
-  else if (p.status === 'done') { const f = files.get(p.file); if (f) f.loaded = f.total; }
-  else return;
-  let loaded = 0, total = 0;
-  for (const f of files.values()) { loaded += f.loaded; total += f.total; }
-  if (total) progress('Baixando modelo', loaded / total * 100, `${MB(loaded)} / ${MB(total)}`);
-}
-
-// Tamanho real do download por modelo e backend, conferido na API do HuggingFace
-// para a combinação de precisão usada abaixo. O encoder fp32 mora em arquivo de
-// dados externo nos modelos grandes (2,4 GB no turbo), e esse arquivo não reporta
-// progresso, então a barra fica em 100% enquanto ele ainda desce.
-const TAMANHOS = {
-  'onnx-community/whisper-tiny_timestamped':           { webgpu: 114,  wasm: 61 },
-  'onnx-community/whisper-base_timestamped':           { webgpu: 197,  wasm: 130 },
-  'onnx-community/whisper-small_timestamped':          { webgpu: 559,  wasm: 486 },
-  'onnx-community/whisper-large-v3-turbo_timestamped': { webgpu: 2749, wasm: 2850 },
-};
-const tamMB = (m, d) => TAMANHOS[m]?.[d] ?? null;
-
-let asr = null, asrKey = '', asrDec = '', segProc = null, segModel = null, embProc = null, embModel = null;
-
-async function loadASR(modelId, device) {
-  const key = `${modelId}|${device}|${S.dec}`;
+async function loadASR(c) {
+  const key = `${c.model}|${c.device}|${c.dec}`;
   if (asrKey === key) return;
-  files.clear();
   // Encoder SEMPRE fp32. Testado numa RTX 3060 em WebGPU com whisper-base, 30s de
   // fala: fp32+q4 devolve 85 palavras corretas, enquanto fp16 devolve 1 palavra,
   // q4 entra em loop, bnb4 devolve lixo, uint8 devolve vazio e int8/q4f16 nem
   // carregam. Nenhum encoder quantizado serve, por mais que economizasse download.
   // Decoder: q4 na GPU (o fp32 degradou para 12 palavras no mesmo teste) e int8 na
   // CPU, porque 'q8' aponta para _quantized.onnx, que falha ao carregar.
-  const dec = S.dec !== 'auto' ? S.dec : device === 'webgpu' ? 'q4' : 'int8';
-  const enc = 'fp32';
-  const mb = tamMB(modelId, device);
-  progress('Carregando modelo', null, modelId);
-  if (mb) log(`Se for o primeiro uso deste modelo, o download é de cerca de ${mb} MB. ` +
+  const dec = c.dec !== 'auto' ? c.dec : c.device === 'webgpu' ? 'q4' : 'int8';
+  prog('asr', 'Carregando modelo', null, c.model);
+  if (c.tamMB) log(`Se for o primeiro uso deste modelo, o download é de cerca de ${c.tamMB} MB. ` +
     'Arquivos de dados externos não reportam progresso, então a barra pode ficar em 100% enquanto o download continua.');
-  asr = await pipeline('automatic-speech-recognition', modelId, {
-    device,
-    dtype: { encoder_model: enc, decoder_model_merged: dec },
-    progress_callback: onProgress,
+  asr = await pipeline('automatic-speech-recognition', c.model, {
+    device: c.device,
+    dtype: { encoder_model: 'fp32', decoder_model_merged: dec },
+    progress_callback: mkProgress('asr'),
   });
-  asrDec = dec;
-  if (device === 'webgpu') {                       // como no demo oficial do transformers.js:
-    progress('Compilando shaders', null);          // uma passada boba compila tudo antes do trabalho real
+  if (c.device === 'webgpu') {                     // como no demo oficial do transformers.js:
+    prog('asr', 'Compilando shaders', null);       // uma passada boba compila tudo antes do trabalho real
     await asr(new Float32Array(SR), { language: 'en' });
   }
   asrKey = key;
 }
-async function loadDiarizer(comEmb) {
+
+async function loadDiarizer() {
+  const pc = mkProgress('diar');
   if (!segModel) {
-    files.clear();
-    progress('Carregando diarizador', null, 'pyannote-segmentation-3.0');
+    prog('diar', 'Carregando diarizador', null, 'pyannote-segmentation-3.0');
     const id = 'onnx-community/pyannote-segmentation-3.0';
     segProc = await AutoProcessor.from_pretrained(id);
     // WebGPU não suporta este modelo: onnxruntime#21386. O demo oficial fixa wasm igual.
     segModel = await AutoModelForAudioFrameClassification.from_pretrained(id,
-      { device: 'wasm', dtype: 'fp32', progress_callback: onProgress });
+      { device: 'wasm', dtype: 'fp32', progress_callback: pc });
   }
-  if (comEmb && !embModel) {
-    files.clear();
-    progress('Carregando modelo de voz', null, 'wespeaker-voxceleb-resnet34-LM');
+  if (!embModel) {
+    prog('diar', 'Carregando modelo de voz', null, 'wespeaker-voxceleb-resnet34-LM');
     const id = 'onnx-community/wespeaker-voxceleb-resnet34-LM';
     embProc = await AutoProcessor.from_pretrained(id);
-    embModel = await AutoModel.from_pretrained(id, { dtype: 'fp32', progress_callback: onProgress });
+    embModel = await AutoModel.from_pretrained(id, { dtype: 'fp32', progress_callback: pc });
   }
 }
 
 // ---- diarização --------------------------------------------------------------
 // Passar o áudio inteiro num forward só custava ~4,8 GB em 37 min de reunião e matava
 // a aba. O pyannote foi treinado em janelas de 10s, então processamos em janelas e
-// reidentificamos o locutor globalmente por embedding de voz (o que o WhisperX faz com
-// o pipeline completo do pyannote). Pico de memória medido: ~360 MB para 37,5 min.
+// reidentificamos o locutor globalmente por embedding de voz. Pico medido: ~380 MB.
 const SEG_W = 10 * SR;                             // janela de segmentação (tamanho de treino)
 const EMB_W = 3.0, EMB_STEP = 2.0, MIN_EMB = 0.7;  // janela deslizante de embedding de voz
 
@@ -758,7 +417,7 @@ async function diarize(nspk) {
       // a fusão abaixo cole falas de pessoas diferentes num trecho só
       raw.push({ start: base + s.start, end: base + s.end, wi: i, local: label });
     }
-    if (i % 4 === 0) { progress('Diarizando: detectando fala', off / audio.length * 35,
+    if (i % 4 === 0) { prog('diar', 'Detectando fala', off / audio.length * 35,
       `${fmt(off / SR)} / ${fmt(dur)}`); await yield_(); }
   }
   if (!raw.length) return [];
@@ -771,9 +430,9 @@ async function diarize(nspk) {
     else segs.push(s);
   }
   // Um embedding por janela deslizante dentro da fala, não um por trecho. É o que o
-  // pyannote faz, e a densidade é o que torna a clusterização estável: medido em três
-  // casos de teste, com 1 embedding por trecho (0,15/s) nenhum min_cluster_size acerta,
-  // e com janela de 2s (0,46/s) todos acertam. O custo é 2,4× no tempo de extração.
+  // pyannote faz, e a densidade é o que torna a clusterização estável: medido em
+  // 4 casos, com 1 embedding por trecho (0,15/s) nenhum min_cluster_size acerta,
+  // e com janela de 2s (0,46/s) todos acertam.
   const janelas = [];
   segs.forEach((s, si) => {
     for (let t = s.start; t + MIN_EMB <= s.end; t += EMB_STEP) {
@@ -794,11 +453,11 @@ async function diarize(nspk) {
     let n = 0; for (const x of v) n += x * x; n = Math.sqrt(n) || 1;
     for (let k = 0; k < v.length; k++) v[k] /= n;
     embs.push(v);
-    if (i % 8 === 0) { progress('Diarizando: identificando vozes', 35 + i / janelas.length * 60,
+    if (i % 8 === 0) { prog('diar', 'Identificando vozes', 35 + i / janelas.length * 60,
       `${i} / ${janelas.length} janelas`); await yield_(); }
   }
 
-  progress('Diarizando: agrupando locutores', 97);
+  prog('diar', 'Agrupando locutores', 97);
   await yield_();
   const lab = agrupar(embs, nspk);
 
@@ -823,6 +482,7 @@ async function diarize(nspk) {
   }
   const nomes = new Set(segs.map(s => s.label));
   log(`${segs.length} trechos de fala, ${janelas.length} janelas de voz, ${nomes.size} locutor(es).`);
+  prog('diar', 'Diarização concluída', 100);
   return segs;
 }
 
@@ -925,7 +585,7 @@ async function localTranscribe(c) {
     curT = Math.max(curT, Math.min(t, duration));
     const el = (performance.now() - ts) / 1000;
     const eta = curT > 3 && el > 3 ? ` · faltam ~${fmtDur((duration - curT) * el / curT)}` : '';
-    progress('Transcrevendo', curT / duration * 100, `${fmt(curT)} / ${fmt(duration)} · ${(tokens / el).toFixed(1)} tok/s${eta}`);
+    prog('asr', 'Transcrevendo', curT / duration * 100, `${fmt(curT)} / ${fmt(duration)} · ${(tokens / el).toFixed(1)} tok/s${eta}`);
   };
   const streamer = new WhisperTextStreamer(asr.tokenizer, {
     time_precision: (asr.processor.feature_extractor.config.chunk_length ?? 30) /
@@ -935,7 +595,7 @@ async function localTranscribe(c) {
     // janelas, inclusive os 5s de sobreposição de cada lado que a fusão descarta
     // depois; acumular isso fazia a prévia repetir as bordas (medido: 963 palavras
     // na prévia contra 625 no texto final). O resultado real vem de out.text.
-    callback_function: s => { text += s; $('live').textContent = text.slice(-400); },
+    callback_function: s => { text += s; live(text.slice(-400)); },
     on_finalize: () => { chunks++; floorT = STEP_S * chunks; bump(floorT); text = ''; },
   });
   const out = await asr(audio, {
@@ -998,11 +658,11 @@ async function remoteTranscribe(c) {
     ? [{ off: 0, name: audioName || 'audio', blob: sourceBlob, orig: true }] : planWavPieces();
   let wantWords = !/gpt-4o/i.test(c.rmodel);       // gpt-4o-transcribe* não aceita verbose_json
   const words = []; let text = '';
-  const dur = audio.length / SR, ts = performance.now(), r0 = rateOf('asr', c).r;
+  const dur = audio.length / SR, ts = performance.now();
   for (let i = 0; i < pieces.length; i++) {
     const pc = pieces[i], done = pc.off, el = (performance.now() - ts) / 1000;
-    const eta = done > 0 && el > 1 ? (dur - done) * el / done : Math.max(2, dur / r0 - el);
-    progress('Transcrevendo via API', pieces.length > 1 ? done / dur * 100 : null,
+    const eta = done > 0 && el > 1 ? (dur - done) * el / done : Math.max(2, dur / (c.taxa || 25) - el);
+    prog('asr', 'Transcrevendo via API', pieces.length > 1 ? done / dur * 100 : null,
       `parte ${i + 1}/${pieces.length}${eta ? ` · faltam ~${fmtDur(eta)}` : ''}`);
     const blob = pc.blob ?? pc.make();
     let r;
@@ -1027,7 +687,7 @@ async function remoteTranscribe(c) {
     if (r.words?.length) for (const w of r.words) words.push({ text: ' ' + w.word, timestamp: [w.start + pc.off, w.end + pc.off] });
     else if (r.segments?.length) for (const g of r.segments) words.push({ text: ' ' + String(g.text).trim(), timestamp: [g.start + pc.off, g.end + pc.off] });
     text += (text ? ' ' : '') + (r.text ?? '').trim();
-    $('live').textContent = text.slice(-400);
+    live(text.slice(-400));
   }
   return { words: words.length ? words : null, text };
 }
@@ -1039,8 +699,8 @@ async function remoteTranscribe(c) {
 // de URL base para um proxy próprio.
 const WX_MODEL = 'victor-upmeet/whisperx';
 async function whisperxTranscribe(c) {
-  const base = S.whisperx.base.replace(/\/+$/, ''), auth = { Authorization: 'Bearer ' + S.whisperx.key };
-  progress('Enviando áudio', null, MB(sourceBlob?.size ?? 0));
+  const base = c.wxBase.replace(/\/+$/, ''), auth = { Authorization: 'Bearer ' + c.wxKey };
+  prog('asr', 'Enviando áudio', null, MB(sourceBlob?.size ?? 0));
   const fd = new FormData();
   fd.append('content', sourceBlob ?? pcmToWav(audio), audioName || 'audio.wav');
   const up = await fetch(base + '/files', { method: 'POST', headers: auth, body: fd });
@@ -1050,7 +710,7 @@ async function whisperxTranscribe(c) {
 
   const input = {
     audio_file: fileUrl, language: c.lang || undefined, diarization: !!c.diar,
-    huggingface_access_token: S.whisperx.hf || undefined,
+    huggingface_access_token: c.hfKey || undefined,
     align_output: true, initial_prompt: c.ctx || undefined,
     ...(c.nspk ? { min_speakers: c.nspk, max_speakers: c.nspk } : {}),
   };
@@ -1060,11 +720,11 @@ async function whisperxTranscribe(c) {
   if (!cr.ok) throw new ApiError(cr.status, await cr.text().catch(() => ''));
   let pred = await cr.json();
 
-  const dur = audio.length / SR, ts = performance.now();
+  const ts = performance.now();
   while (['starting', 'processing'].includes(pred.status)) {
     await new Promise(r => setTimeout(r, 2000));
     const el = (performance.now() - ts) / 1000;
-    progress('Processando na GPU', null,
+    prog('asr', 'Processando na GPU', null,
       `${pred.status === 'starting' ? 'iniciando a máquina (cold start)' : 'transcrevendo'} · ${fmtDur(el)} decorridos`);
     const pr = await fetch(`${base}/predictions/${pred.id}`, { headers: auth });
     if (!pr.ok) throw new ApiError(pr.status, await pr.text().catch(() => ''));
@@ -1076,12 +736,10 @@ async function whisperxTranscribe(c) {
   const turns = segs.map(s => ({
     speaker: s.speaker ?? null, start: s.start ?? 0, end: s.end ?? s.start ?? 0, text: String(s.text ?? '').trim(),
   })).filter(t => t.text);
-  return { turns, text: turns.map(t => t.text).join(' '), dur };
+  return { turns, text: turns.map(t => t.text).join(' ') };
 }
 
-// Whisper às vezes entra em loop e repete a mesma expressão dezenas de vezes,
-// principalmente com decoder quantizado em modelo pequeno. Mede a fração do texto
-// ocupada pelo 4-grama mais frequente para avisar em vez de entregar lixo calado.
+// ---- loop de repetição do Whisper --------------------------------------------
 // Mede a maior repetição CONSECUTIVA de um n-grama. Frequência global não serve:
 // num trecho real de 10 min, "que a gente tem" aparece 3 vezes espalhadas (fala
 // normal) enquanto o loop de verdade deu "os eua" 108 vezes seguidas.
@@ -1116,23 +774,11 @@ function dropLoops(words) {
       if (!g) continue;
       let k = 1;
       while (words.slice(i + k * n, i + (k + 1) * n).map(w => norm(w.text)).join(' ') === g) k++;
-      if (k >= 4) {
-        out.push(...words.slice(i, i + n * MAX));
-        i += n * k; achou = true;
-      }
+      if (k >= 4) { out.push(...words.slice(i, i + n * MAX)); i += n * k; achou = true; }
     }
     if (!achou) out.push(words[i++]);
   }
   return out;
-}
-
-function avisarLoop(texto, c) {
-  const l = loopScore(texto);
-  if (!l || l.r < LOOP_MIN) return;
-  log(`Atenção: a transcrição repetiu "${l.expr}" ${l.r} vezes seguidas, o que indica loop do modelo.` +
-      (c.engine === 'local'
-        ? ' Em configurações avançadas, troque a precisão do decoder para fp32, ou use um modelo maior.'
-        : ' Tente outro modelo no provedor.'), 'warn');
 }
 
 // ---- palavras + locutores → turnos -------------------------------------------
@@ -1157,65 +803,6 @@ function buildTurns(words, segments) {
   return turns;
 }
 
-// ---- execução ----------------------------------------------------------------
-$('run').onclick = async () => {
-  if (running || !audio) return;
-  if (recorder) return log('Pare a gravação antes de transcrever.', 'warn');
-  const c = cfg();
-  running = true;
-  $('run').disabled = true; $('log').textContent = ''; $('live').textContent = ''; $('out').hidden = true;
-  $('livehint').hidden = c.engine !== 'local';
-  const t0 = performance.now(), duration = audio.length / SR;
-  try {
-    let turns, texto;
-    if (c.engine === 'whisperx') {
-      const r = await whisperxTranscribe(c);
-      turns = r.turns; texto = r.text;
-      learnRate('whisperx', duration, (performance.now() - t0) / 1000);
-      if (!turns.length) log('O WhisperX não devolveu segmentos.', 'warn');
-    } else {
-      let segments = null;
-      if (c.diar) {
-        await loadDiarizer(true);
-        const td = performance.now();
-        segments = await diarize(c.nspk);
-        learnRate('diar', duration, (performance.now() - td) / 1000);
-      }
-      if (c.engine === 'local') await loadASR(c.model, c.device);
-      const ta = performance.now();
-      const res = c.engine === 'local' ? await localTranscribe(c) : await remoteTranscribe(c);
-      learnRate(rateKey('asr', c), duration, (performance.now() - ta) / 1000);
-      texto = res.text;
-      if (res.words?.length) {
-        const limpo = dropLoops(res.words);
-        if (limpo.length < res.words.length)
-          log(`${res.words.length - limpo.length} palavras removidas por repetição degenerada do modelo.`, 'warn');
-        turns = buildTurns(limpo, segments);
-        texto = limpo.map(w => w.text).join('').trim() || texto;
-      }
-      else {
-        turns = [{ speaker: null, start: 0, end: duration, text: (res.text ?? '').trim() }];
-        if (c.diar) log('O provedor não devolveu timestamps, então a diarização não pôde ser aplicada. Use whisper-1, Groq ou um servidor com verbose_json.', 'warn');
-      }
-    }
-    names = {}; lastTurns = turns; lastSecs = (performance.now() - t0) / 1000;
-    result = {
-      file: audioName, engine: c.engine, ...(c.engine === 'remote' ? { provider: c.provider } : {}),
-      model: c.engine === 'local' ? c.model : c.engine === 'whisperx' ? WX_MODEL : c.rmodel,
-      language: c.lang || 'auto', duration, text: texto, turns,
-    };
-    render();
-    progress('Concluído', 100);
-    avisarLoop(texto, c);
-    log('Concluído.');
-    $('live').textContent = '';
-  } catch (e) {
-    progress('Erro', 0); log(friendly(e), 'err'); console.error(e);
-  } finally {
-    running = false; $('run').disabled = false;
-  }
-};
-
 function friendly(e) {
   if (e instanceof ApiError) {
     if (e.status === 401 || e.status === 403) return `Chave recusada (${e.status}). Confira o token. ${e.message}`;
@@ -1224,23 +811,521 @@ function friendly(e) {
     if (e.status === 429) return `Limite de requisições ou quota esgotada (429). ${e.message}`;
     return e.message;
   }
-  if (e.name === 'TypeError' && /fetch|network/i.test(e.message))
+  if (e.name === 'TypeError' && /fetch|network/i.test(e.message ?? ''))
     return 'Falha de rede ou CORS. Se o motor for WhisperX, a Replicate pode não aceitar chamada direta de navegador: aponte a URL base para um proxy seu. Servidor local precisa estar no ar e responder CORS.';
   if (/out of memory|allocation|Aborted/i.test(e.message ?? ''))
     return `Memória insuficiente no navegador. Tente um modelo menor ou um áudio mais curto. (${e.message})`;
   return e.stack || e.message;
 }
 
-// ---- resultado ---------------------------------------------------------------
-let names = {}, lastTurns = null, lastSecs = 0;
+// ---- execução ----------------------------------------------------------------
+async function run(c) {
+  const t0 = performance.now(), duration = audio.length / SR;
+  let tDiar = 0, tAsr = 0;
+  try {
+    // As duas etapas em paralelo, como no demo oficial. A diarização roda em WASM e
+    // a transcrição local em WebGPU, então uma ocupa a CPU enquanto a outra ocupa a
+    // GPU; com motor remoto, a diarização roda enquanto a rede trabalha.
+    const pDiar = (c.diar && c.engine !== 'whisperx')
+      ? (async () => { await loadDiarizer(); const t = performance.now();
+          const s = await diarize(c.nspk); tDiar = (performance.now() - t) / 1000; return s; })()
+      : Promise.resolve(null);
+    const pAsr = (async () => {
+      if (c.engine === 'local') await loadASR(c);
+      const t = performance.now();
+      const r = c.engine === 'local' ? await localTranscribe(c)
+              : c.engine === 'whisperx' ? await whisperxTranscribe(c)
+              : await remoteTranscribe(c);
+      tAsr = (performance.now() - t) / 1000;
+      return r;
+    })();
+    const [segments, res] = await Promise.all([pDiar, pAsr]);
+
+    let turns, texto = res.text;
+    if (c.engine === 'whisperx') {
+      turns = res.turns;
+      if (!turns.length) log('O WhisperX não devolveu segmentos.', 'warn');
+    } else if (res.words?.length) {
+      const limpo = dropLoops(res.words);
+      if (limpo.length < res.words.length)
+        log(`${res.words.length - limpo.length} palavras removidas por repetição degenerada do modelo.`, 'warn');
+      turns = buildTurns(limpo, segments);
+      texto = limpo.map(w => w.text).join('').trim() || texto;
+    } else {
+      turns = [{ speaker: null, start: 0, end: duration, text: (res.text ?? '').trim() }];
+      if (c.diar) log('O provedor não devolveu timestamps, então a diarização não pôde ser aplicada. Use whisper-1, Groq ou um servidor com verbose_json.', 'warn');
+    }
+
+    const l = loopScore(texto);
+    if (l && l.r >= LOOP_MIN)
+      log(`Atenção: a transcrição repetiu "${l.expr}" ${l.r} vezes seguidas, o que indica loop do modelo.` +
+          (c.engine === 'local'
+            ? ' Em configurações avançadas, troque a precisão do decoder para fp32, ou use um modelo maior.'
+            : ' Tente outro modelo no provedor.'), 'warn');
+
+    post({ t: 'ok', turns, texto, duration, secs: (performance.now() - t0) / 1000, tDiar, tAsr });
+  } catch (e) {
+    post({ t: 'erro', m: friendly(e) });
+  }
+}
+
+self.onmessage = async e => {
+  const d = e.data;
+  if (d.t === 'audio') { audio = d.pcm; sourceBlob = d.blob; audioName = d.name; return; }
+  if (d.t === 'run') run(d.cfg);
+};
+</script>
+
+<script type="module">
+// ============================================================================
+// INTERFACE — só UI e cola com o worker. Nada de inferência aqui.
+// ============================================================================
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<"]/g, c => ({ '&':'&amp;', '<':'&lt;', '"':'&quot;' }[c]));
+const log = (m, cls='') => {                       // append de nó: #log é live region
+  const el = $('log');
+  el.append(Object.assign(document.createElement('span'), { className: cls, textContent: m + '\n' }));
+  el.scrollTop = 1e9;
+};
+const SR = 16000;
+const fmt = t => { const ds = Math.round(t * 10);
+  return `${String(Math.floor(ds / 600)).padStart(2, '0')}:${((ds % 600) / 10).toFixed(1).padStart(4, '0')}`; };
+const tStamp = (t, sep) => { t = Math.max(0, t); const p = (n, l=2) => String(n).padStart(l, '0');
+  return `${p(Math.floor(t/3600))}:${p(Math.floor(t/60)%60)}:${p(Math.floor(t)%60)}${sep}${p(Math.floor(t*1000)%1000,3)}`; };
+const MB = n => (n / 1048576).toFixed(0) + 'MB';
+const fmtDur = s => s >= 5400 ? `${(s / 3600).toFixed(1)}h` : s >= 90 ? `${Math.round(s / 60)}min` : `${Math.ceil(s)}s`;
+const SPK_COLORS = [0,1,2,3,4,5].map(i => `var(--spk${i})`);
+
+function dl(name, data, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([data], { type }));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+// Dois canais de progresso, porque transcrição e diarização rodam ao mesmo tempo e
+// disputariam uma barra só.
+function progress(canal, label, pct, detalhe = '') {
+  const linha = $('linha-' + canal), fase = $('phase-' + canal), bar = $('prog-' + canal);
+  if (!fase) return;
+  linha.hidden = false;
+  fase.innerHTML = `<b>${esc(label)}</b>${detalhe ? ' — ' + esc(detalhe) : ''}`;
+  if (pct == null) { bar.classList.add('indet'); $('pct-' + canal).textContent = ''; return; }
+  bar.classList.remove('indet');
+  const p = Math.max(0, Math.min(100, pct));
+  bar.style.width = p + '%'; $('pct-' + canal).textContent = p.toFixed(0) + '%';
+}
+function limparProgresso() {
+  for (const c of ['asr', 'diar']) {
+    $('linha-' + c).hidden = c === 'diar';
+    $('phase-' + c).textContent = ''; $('pct-' + c).textContent = '';
+    const b = $('prog-' + c); b.classList.remove('indet'); b.style.width = '0';
+  }
+}
+
+// ---- configuração persistida ------------------------------------------------
+const LS = 'webgpu-transcribe.settings';
+// Preços de tabela em US$ por minuto de áudio, conferidos manualmente e sujeitos a
+// desatualizar. O usuário pode sobrescrever em configurações avançadas.
+const PRECO = {
+  'openai|whisper-1': 0.006, 'openai|gpt-4o-transcribe': 0.006, 'openai|gpt-4o-mini-transcribe': 0.003,
+  'groq|whisper-large-v3-turbo': 0.000667, 'groq|whisper-large-v3': 0.00185,
+  'azure|*': 0.006, 'custom|*': 0, 'whisperx|*': 0.0058,
+};
+const PROVIDERS = {
+  openai: { base: 'https://api.openai.com/v1', chave: true,
+    ajuda: 'Chave em platform.openai.com. O whisper-1 devolve timestamps por palavra, que a diarização local usa. Os modelos gpt-4o-transcribe são mais novos mas só devolvem texto corrido, então a separação de falantes não funciona com eles.' },
+  groq: { base: 'https://api.groq.com/openai/v1', chave: true,
+    ajuda: 'Chave em console.groq.com. É a opção mais barata e rápida entre as APIs, e devolve timestamps por palavra.' },
+  azure: { chave: true,
+    ajuda: 'Preencha o endpoint do seu recurso, o nome do deployment do Whisper e a api-version. Use uma versão preview: as GA datadas não devolvem timestamps por palavra e degradam a diarização.' },
+  custom: { chave: false,
+    ajuda: 'Qualquer servidor que exponha POST /audio/transcriptions no formato da OpenAI: speaches, faster-whisper-server, LocalAI, whisper.cpp server. O Ollama não faz transcrição de áudio, então use um desses ao lado dele.' },
+};
+const DEFAULTS = {
+  engine: 'local', model: 'onnx-community/whisper-base_timestamped', device: 'webgpu',
+  lang: 'pt', diar: true, nspk: 0, ctx: '', provider: 'openai', usdbrl: 5.50, preco: null, dec: 'auto',
+  openai: { key: '', model: 'whisper-1' },
+  groq:   { key: '', model: 'whisper-large-v3-turbo' },
+  // GA datadas (2024-06-01, 2024-10-21) não aceitam timestamp_granularities nem devolvem words.
+  azure:  { key: '', endpoint: '', deployment: 'whisper', version: '2025-01-01-preview' },
+  custom: { key: '', base: 'http://localhost:8000/v1', model: 'Systran/faster-whisper-large-v3' },
+  whisperx: { key: '', hf: '', base: 'https://api.replicate.com/v1' },
+};
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem(LS) ?? '{}') || {}; } catch {}
+let S = { ...DEFAULTS, ...saved };
+for (const k of ['openai','groq','azure','custom','whisperx']) S[k] = { ...DEFAULTS[k], ...(S[k] ?? {}) };
+if (/^\d{4}-\d{2}-\d{2}$/.test(S.azure.version)) S.azure.version = DEFAULTS.azure.version;
+const save = () => localStorage.setItem(LS, JSON.stringify(S));
+
+// Tamanho real do download por modelo e backend, conferido na API do HuggingFace
+// para a combinação de precisão usada no worker. O encoder fp32 mora em arquivo de
+// dados externo nos modelos grandes (2,4 GB no turbo), e esse arquivo não reporta
+// progresso, então a barra fica em 100% enquanto ele ainda desce.
+const TAMANHOS = {
+  'onnx-community/whisper-tiny_timestamped':           { webgpu: 114,  wasm: 61 },
+  'onnx-community/whisper-base_timestamped':           { webgpu: 197,  wasm: 130 },
+  'onnx-community/whisper-small_timestamped':          { webgpu: 559,  wasm: 486 },
+  'onnx-community/whisper-large-v3-turbo_timestamped': { webgpu: 2749, wasm: 2850 },
+};
+const tamMB = (m, d) => TAMANHOS[m]?.[d] ?? null;
+
+// vazões aprendidas (s de áudio por s de parede), por configuração
+const LSR = 'webgpu-transcribe.rates';
+let RATES = {};
+try { RATES = JSON.parse(localStorage.getItem(LSR) ?? '{}') || {}; } catch {}
+// Chutes iniciais até haver histórico. O de diarização vem de medição real; os de
+// ASR são conservadores.
+const RATE_PADRAO = {
+  diar: 40,
+  'asr|onnx-community/whisper-tiny_timestamped|webgpu': 12,
+  'asr|onnx-community/whisper-base_timestamped|webgpu': 8,
+  'asr|onnx-community/whisper-small_timestamped|webgpu': 4,
+  'asr|onnx-community/whisper-large-v3-turbo_timestamped|webgpu': 2,
+  wasm: 0.25, api: 25, whisperx: 30,
+};
+function learnRate(key, audioS, wallS) {
+  if (wallS < 1 || audioS < 5) return;
+  RATES[key] = RATES[key] ? (RATES[key] + audioS / wallS) / 2 : audioS / wallS;
+  localStorage.setItem(LSR, JSON.stringify(RATES));
+}
+const rateKey = (stage, c) => stage === 'diar' ? 'diar'
+  : c.engine === 'local' ? `asr|${c.model}|${c.device}`
+  : c.engine === 'whisperx' ? 'whisperx' : `api|${c.provider}|${c.rmodel}`;
+function rateOf(stage, c) {
+  const k = rateKey(stage, c);
+  if (RATES[k]) return { r: RATES[k], aprendida: true };
+  if (stage === 'diar') return { r: RATE_PADRAO.diar, aprendida: false };
+  if (c.engine === 'whisperx') return { r: RATE_PADRAO.whisperx, aprendida: false };
+  if (c.engine === 'remote') return { r: RATE_PADRAO.api, aprendida: false };
+  const base = RATE_PADRAO[`asr|${c.model}|webgpu`] ?? 6;
+  return { r: c.device === 'webgpu' ? base : base * RATE_PADRAO.wasm, aprendida: false };
+}
+
+function urlFor(p) {
+  if (p === 'azure')
+    return `${S.azure.endpoint.replace(/\/+$/, '')}/openai/deployments/${encodeURIComponent(S.azure.deployment)}/audio/transcriptions?api-version=${encodeURIComponent(S.azure.version)}`;
+  const base = p === 'custom' ? S.custom.base.replace(/\/+$/, '') : PROVIDERS[p].base;
+  return base + '/audio/transcriptions';
+}
+function cfg() {                                   // tudo que o worker precisa, num objeto só
+  const p = S.provider;
+  const rmodel = p === 'azure' ? S.azure.deployment : (S[p]?.model ?? '').trim();
+  const precoTab = S.engine === 'whisperx' ? PRECO['whisperx|*']
+    : S.engine === 'local' ? 0 : (PRECO[`${p}|${rmodel}`] ?? PRECO[`${p}|*`] ?? 0);
+  const c = {
+    engine: S.engine, model: S.model, device: S.device, dec: S.dec, lang: S.lang,
+    diar: S.diar, nspk: +S.nspk || 0, ctx: (S.ctx ?? '').trim(),
+    provider: p, rmodel, key: (S[p]?.key ?? '').trim(),
+    preco: S.preco == null || S.preco === '' ? precoTab : +S.preco,
+    url: S.engine === 'remote' ? urlFor(p) : null,
+    wxKey: S.whisperx.key, hfKey: S.whisperx.hf, wxBase: S.whisperx.base,
+    tamMB: tamMB(S.model, S.device),
+  };
+  c.taxa = rateOf('asr', c).r;
+  return c;
+}
+
+// ---- navegação do wizard ----------------------------------------------------
+const TITULOS = ['Modelo', 'Configurações', 'Arquivos', 'Estimativa', 'Confirmação'];
+let passo = 1;
+function renderSteps() {
+  $('steps').innerHTML = TITULOS.map((t, i) => {
+    const n = i + 1, cls = n === passo ? 'on' : n < passo ? 'done' : '';
+    return `<div class="step ${cls}" data-jump="${n}" style="cursor:pointer">
+      <span class="num">${n < passo ? '✓' : n}</span>${esc(t)}</div>` +
+      (n < TITULOS.length ? '<span class="sep"></span>' : '');
+  }).join('');
+}
+function irPara(n) {
+  if (n > passo && !podeAvancar(passo)) return;
+  passo = n;
+  document.querySelectorAll('section[data-step]').forEach(s => { s.hidden = +s.dataset.step !== passo; });
+  renderSteps();
+  if (passo === 2) syncCfg();
+  if (passo === 4) renderEst();
+  if (passo === 5) renderResumo();
+  scrollTo({ top: 0, behavior: 'smooth' });
+}
+function podeAvancar(de) {
+  if (de === 2) {
+    const c = cfg();
+    if (c.engine === 'remote') {
+      if (PROVIDERS[c.provider].chave && !c.key) return aviso('Informe a API key do provedor.', $('apiKey'));
+      if (c.provider === 'azure' && (!S.azure.endpoint || !S.azure.deployment)) return aviso('Preencha endpoint e deployment do Azure.', $('azEndpoint'));
+      if (c.provider === 'custom' && !/^https?:\/\//.test(S.custom.base)) return aviso('Informe a URL base do servidor.', $('baseUrl'));
+      if (c.provider !== 'azure' && !c.rmodel) return aviso('Informe o modelo.', $('rModel'));
+    }
+    if (c.engine === 'whisperx') {
+      if (!S.whisperx.key) return aviso('Informe o token da Replicate.', $('wxKey'));
+      if (c.diar && !S.whisperx.hf) return aviso('O WhisperX exige o token do HuggingFace para diarizar.', $('hfKey'));
+    }
+  }
+  if (de === 3 && !audioDur) return aviso('Carregue um áudio antes de continuar.');
+  return true;
+}
+function aviso(msg, el) { alert(msg); el?.focus(); return false; }
+document.addEventListener('click', e => {
+  const go = e.target.closest('[data-go]'), jump = e.target.closest('[data-jump]');
+  if (go) irPara(+go.dataset.go);
+  else if (jump && +jump.dataset.jump < passo) irPara(+jump.dataset.jump);
+  const pick = e.target.closest('.card.pick');
+  if (pick) { S.engine = pick.dataset.engine; save(); marcarEngine(); }
+});
+function marcarEngine() {
+  document.querySelectorAll('.card.pick').forEach(c => c.classList.toggle('sel', c.dataset.engine === S.engine));
+}
+
+// ---- passo 2 -----------------------------------------------------------------
+function syncCfg() {
+  $('lang').value = S.lang; $('model').value = S.model; $('device').value = S.device;
+  $('diar').checked = S.diar; $('nspk').value = S.nspk; $('ctx').value = S.ctx;
+  $('provider').value = S.provider; $('usdbrl').value = S.usdbrl; $('dec').value = S.dec;
+  $('preco').value = S.preco ?? '';
+  $('preco').placeholder = String(cfg().preco);
+  const p = S.provider;
+  $('apiKey').value = S[p].key ?? ''; $('rModel').value = S[p].model ?? '';
+  $('rModel').setAttribute('list', 'dl-' + p);
+  $('baseUrl').value = S.custom.base;
+  $('azEndpoint').value = S.azure.endpoint; $('azDeployment').value = S.azure.deployment; $('azVersion').value = S.azure.version;
+  $('wxKey').value = S.whisperx.key; $('hfKey').value = S.whisperx.hf; $('wxBase').value = S.whisperx.base;
+  $('h-prov').textContent = PROVIDERS[p].ajuda;
+  const local = S.engine === 'local', rem = S.engine === 'remote', wx = S.engine === 'whisperx';
+  $('f-localmodel').hidden = !local; $('f-device').hidden = !local;
+  $('f-remote').hidden = !rem; $('f-wx').hidden = !wx;
+  $('f-base').hidden = !(rem && p === 'custom');
+  $('f-endpoint').hidden = $('f-deployment').hidden = $('f-apiver').hidden = !(rem && p === 'azure');
+  $('f-rmodel').hidden = !(rem && p !== 'azure');
+  $('nspk').disabled = !S.diar;
+  atualizaTamanho();
+}
+function atualizaTamanho() {
+  const mb = tamMB(S.model, S.device);
+  $('h-tam').textContent = mb ? `${mb} MB com a configuração atual (${S.device === 'webgpu' ? 'WebGPU' : 'CPU'}).` : '';
+}
+function captureCfg() {
+  S.lang = $('lang').value; S.model = $('model').value; S.device = $('device').value;
+  S.diar = $('diar').checked; S.nspk = $('nspk').value; S.ctx = $('ctx').value;
+  S.provider = $('provider').value; S.usdbrl = +$('usdbrl').value || DEFAULTS.usdbrl; S.dec = $('dec').value;
+  S.preco = $('preco').value === '' ? null : +$('preco').value;
+  const p = S.provider;
+  S[p].key = $('apiKey').value.trim();
+  if (p !== 'azure') S[p].model = $('rModel').value.trim();
+  S.custom.base = $('baseUrl').value.trim();
+  S.azure.endpoint = $('azEndpoint').value.trim(); S.azure.deployment = $('azDeployment').value.trim();
+  S.azure.version = $('azVersion').value.trim();
+  S.whisperx.key = $('wxKey').value.trim(); S.whisperx.hf = $('hfKey').value.trim();
+  S.whisperx.base = $('wxBase').value.trim();
+}
+document.querySelector('section[data-step="2"]').addEventListener('input', e => {
+  if (e.target.id === 'provider') { S.provider = $('provider').value; save(); syncCfg(); return; }
+  captureCfg(); save();
+  atualizaTamanho();                               // modelo e backend mudam o download
+  if (e.target.id === 'diar') syncCfg();
+});
+
+// ---- WebGPU -----------------------------------------------------------------
+(async () => {
+  const cai = msg => {
+    $('h-gpu').innerHTML = `<span class="warn">${msg}</span> A transcrição vai rodar em WASM (CPU), bem mais devagar.`;
+    $('device').querySelector('option[value=webgpu]').disabled = true;
+    if (S.device === 'webgpu') { S.device = 'wasm'; $('device').value = 'wasm'; save(); }
+  };
+  if (!navigator.gpu) return cai('WebGPU indisponível neste navegador.');
+  if (!await navigator.gpu.requestAdapter().catch(() => null)) cai('WebGPU sem adaptador de vídeo.');
+})();
+
+// ---- worker ------------------------------------------------------------------
+// Blob para o app continuar sendo um arquivo só. O worker importa a biblioteca do
+// CDN por URL absoluta, o que funciona mesmo com o script vindo de blob:.
+const worker = new Worker(URL.createObjectURL(
+  new Blob([$('wsrc').textContent], { type: 'text/javascript' })), { type: 'module' });
+
+let running = false, lastTurns = null, lastSecs = 0, result = null, names = {};
+
+worker.onmessage = e => {
+  const d = e.data;
+  if (d.t === 'prog') progress(d.canal, d.label, d.pct, d.detalhe);
+  else if (d.t === 'log') log(d.m, d.cls);
+  else if (d.t === 'live') $('live').textContent = d.text;
+  else if (d.t === 'erro') { progress('asr', 'Erro', 0); log(d.m, 'err'); terminou(); }
+  else if (d.t === 'ok') {
+    const c = cfg();
+    if (d.tDiar) learnRate('diar', d.duration, d.tDiar);
+    if (d.tAsr) learnRate(rateKey('asr', c), d.duration, d.tAsr);
+    names = {}; lastTurns = d.turns; lastSecs = d.secs;
+    result = {
+      file: audioName, engine: c.engine, ...(c.engine === 'remote' ? { provider: c.provider } : {}),
+      model: c.engine === 'local' ? c.model : c.engine === 'whisperx' ? 'victor-upmeet/whisperx' : c.rmodel,
+      language: c.lang || 'auto', duration: d.duration, text: d.texto, turns: d.turns,
+    };
+    render();
+    progress('asr', 'Concluído', 100);
+    log('Concluído.');
+    $('live').textContent = '';
+    terminou();
+  }
+};
+worker.onerror = ev => { log('Falha no worker: ' + (ev.message || ev), 'err'); terminou(); };
+function terminou() { running = false; $('run').disabled = false; }
+
+// ---- passo 3: entrada de áudio -----------------------------------------------
+let audioDur = 0, audioName = '', sourceBlob = null;
+
+function decodeFail(err) {
+  audioDur = 0; audioName = ''; sourceBlob = null;
+  $('to4').disabled = true;
+  $('fileinfo').innerHTML = `<span class="err">Não foi possível ler o áudio deste arquivo, por formato não suportado ou arquivo corrompido. (${esc(err.message)})</span>`;
+}
+async function decode(blob, name) {
+  if (running) return;
+  $('fileinfo').textContent = 'Decodificando…';
+  const ctx = new AudioContext({ sampleRate: SR });   // Web Audio só existe na thread principal
+  const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
+  await ctx.close();
+  const pcm = new Float32Array(buf.getChannelData(0)); // cópia própria, para poder transferir
+  audioDur = pcm.length / SR; audioName = name; sourceBlob = blob;
+  worker.postMessage({ t: 'audio', pcm, blob, name }, [pcm.buffer]);
+  $('to4').disabled = false;
+  $('fileinfo').innerHTML = `<b>${esc(name)}</b> · ${fmtDur(audioDur)} de áudio · ${MB(blob.size)}`;
+}
+$('file').onchange = e => e.target.files[0] && decode(e.target.files[0], e.target.files[0].name).catch(decodeFail);
+const drop = $('drop');
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', e => {
+  e.preventDefault(); drop.classList.remove('over');
+  const f = e.dataTransfer.files?.[0];
+  if (f) decode(f, f.name).catch(decodeFail);
+});
+
+const EXT_BY_MIME = { 'audio/mpeg':'.mp3','audio/mp4':'.m4a','video/mp4':'.mp4','audio/wav':'.wav',
+  'audio/x-wav':'.wav','audio/ogg':'.ogg','audio/webm':'.webm','video/webm':'.webm','audio/flac':'.flac','audio/aac':'.aac' };
+async function loadUrl() {
+  if (running) return;
+  const u = $('url').value.trim();
+  if (!u) return;
+  if (/youtube\.com|youtu\.be/i.test(u))
+    return void ($('fileinfo').innerHTML = '<span class="warn">YouTube não entrega o áudio ao navegador. Baixe com <code>yt-dlp -x "URL"</code> e carregue o arquivo.</span>');
+  try {
+    $('fileinfo').textContent = 'Baixando…';
+    const res = await fetch(u);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const total = +res.headers.get('content-length') || 0;
+    let blob;
+    if (total && res.body) {
+      const parts = []; let got = 0;
+      const reader = res.body.getReader();
+      for (;;) { const { done, value } = await reader.read(); if (done) break;
+        parts.push(value); got += value.length;
+        $('fileinfo').textContent = `Baixando… ${MB(got)} / ${MB(total)}`; }
+      blob = new Blob(parts, { type: (res.headers.get('content-type') ?? '').split(';')[0] });
+    } else blob = await res.blob();
+    let name = decodeURIComponent(new URL(u, location.href).pathname.split('/').pop() || '') || 'audio-url';
+    if (!/\.[a-z0-9]{2,4}$/i.test(name)) name += EXT_BY_MIME[blob.type] ?? '';
+    await decode(blob, name).catch(decodeFail);
+  } catch (e) {
+    $('fileinfo').innerHTML = `<span class="err">${e.name === 'TypeError' && /fetch/i.test(e.message)
+      ? 'O servidor dessa URL não permite acesso de navegador (CORS). Baixe o arquivo e carregue manualmente.'
+      : 'Falha ao baixar: ' + esc(e.message)}</span>`;
+  }
+}
+$('loadUrl').onclick = loadUrl;
+$('url').addEventListener('keydown', e => { if (e.key === 'Enter') loadUrl(); });
+
+let recorder = null;
+$('rec').onclick = async () => {
+  if (recorder) { recorder.stop(); return; }
+  if (running) return;
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (e) { return void ($('fileinfo').innerHTML = `<span class="err">Microfone indisponível: ${esc(e.message)}. A página precisa estar em https:// ou http://localhost.</span>`); }
+  const chunks = [];
+  recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = e => chunks.push(e.data);
+  recorder.onstop = async () => {
+    stream.getTracks().forEach(t => t.stop());
+    const mime = recorder.mimeType || 'audio/webm';
+    recorder = null; $('rec').textContent = '● Gravar do microfone';
+    await decode(new Blob(chunks, { type: mime }), 'gravacao.' + (mime.includes('ogg') ? 'ogg' : 'webm')).catch(decodeFail);
+  };
+  recorder.start(); $('rec').textContent = '■ Parar gravação';
+};
+
+// ---- passo 4: estimativa ------------------------------------------------------
+function estimar() {
+  const c = cfg(), dur = audioDur;
+  const partes = [];
+  let algumChute = false;
+  let tDiar = 0, tAsr = 0;
+  if (c.diar && c.engine !== 'whisperx') {
+    const { r, aprendida } = rateOf('diar', c);
+    tDiar = dur / r; partes.push({ nome: 'Diarização (local, em paralelo)', s: tDiar, aprendida });
+    algumChute ||= !aprendida;
+  }
+  const { r, aprendida } = rateOf('asr', c);
+  tAsr = dur / r;
+  partes.push({ nome: c.engine === 'local' ? 'Transcrição (navegador)' : 'Transcrição (nuvem)', s: tAsr, aprendida });
+  algumChute ||= !aprendida;
+  // as duas rodam em paralelo, então o tempo total é o da mais lenta
+  const total = Math.max(tDiar, tAsr);
+  const custoUSD = c.engine === 'local' ? 0 : c.preco * (dur / 60);
+  return { dur, partes, total, custoUSD, algumChute, c, paralelo: tDiar > 0 };
+}
+function renderEst() {
+  const { dur, partes, total, custoUSD, algumChute, c, paralelo } = estimar();
+  const nomeMotor = c.engine === 'local' ? `Navegador · ${c.model.split('/')[1].replace('_timestamped','')} · ${c.device.toUpperCase()}`
+    : c.engine === 'whisperx' ? 'WhisperX na Replicate (GPU)' : `API ${c.provider} · ${c.rmodel}`;
+  const brl = custoUSD * (S.usdbrl || 0);
+  $('est').innerHTML = `
+    <p class="kv">Motor: <b>${esc(nomeMotor)}</b> · 1 arquivo · ${fmtDur(dur)} de áudio</p>
+    <p class="kv" style="margin-top:12px"><b>Tempo estimado:</b> ${fmtDur(total)}</p>
+    <p class="kv"><b>Custo estimado:</b> ${custoUSD ? `US$ ${custoUSD.toFixed(3)}${brl ? ` (R$ ${brl.toFixed(2)})` : ''}` : 'R$ 0,00 — roda na sua máquina'}</p>
+    <p class="help">${algumChute
+      ? 'Ainda não há histórico para esta configuração, então o tempo é um chute inicial. Depois da primeira execução o app passa a usar a velocidade real medida na sua máquina.'
+      : 'Tempo calculado a partir da velocidade real medida nas suas execuções anteriores com esta configuração.'}
+      ${custoUSD ? 'O custo usa o preço de tabela do provedor, que pode estar desatualizado, e ignora cold start. Confira antes de rodar volume grande.' : ''}</p>
+    <details style="margin-top:12px"><summary>Detalhes do cálculo</summary>
+      <table style="font-size:13px;border-collapse:collapse;margin-top:8px">
+        ${partes.map(p => `<tr><td style="padding:3px 18px 3px 0">${esc(p.nome)}</td>
+          <td style="padding:3px 18px 3px 0"><b>${fmtDur(p.s)}</b></td>
+          <td style="color:var(--mut)">${p.aprendida ? 'velocidade medida' : 'estimativa inicial'} · ${(dur / p.s).toFixed(1)}× tempo real</td></tr>`).join('')}
+        ${custoUSD ? `<tr><td style="padding:3px 18px 3px 0">Preço</td><td colspan="2">US$ ${c.preco}/min × ${(dur / 60).toFixed(1)} min</td></tr>` : ''}
+      </table>
+      <p class="help">${paralelo ? 'As duas etapas rodam ao mesmo tempo, então o total é o da mais lenta, não a soma. ' : ''}O download dos modelos na primeira execução não entra na conta e pode levar alguns minutos.</p>
+    </details>`;
+}
+function renderResumo() {
+  const { c } = estimar();
+  $('resumo').innerHTML = `
+    <p class="kv"><b>Arquivo:</b> ${esc(audioName)} (${fmtDur(audioDur)})</p>
+    <p class="kv"><b>Motor:</b> ${c.engine === 'local' ? 'Navegador, offline' : c.engine === 'whisperx' ? 'WhisperX na Replicate' : `API ${c.provider}`}</p>
+    <p class="kv"><b>Idioma:</b> ${$('lang').selectedOptions[0].textContent}</p>
+    <p class="kv"><b>Diarização:</b> ${c.diar ? (c.nspk ? `ligada, ${c.nspk} falantes` : 'ligada, número de falantes automático') : 'desligada'}</p>
+    ${c.engine !== 'local' ? '<p class="kv warn">O áudio será enviado ao provedor escolhido.</p>' : ''}`;
+}
+
+// ---- execução -----------------------------------------------------------------
+$('run').onclick = () => {
+  if (running || !audioDur) return;
+  if (recorder) return log('Pare a gravação antes de transcrever.', 'warn');
+  const c = cfg();
+  running = true;
+  $('run').disabled = true; $('log').textContent = ''; $('live').textContent = ''; $('out').hidden = true;
+  $('livehint').hidden = c.engine !== 'local';
+  limparProgresso();
+  worker.postMessage({ t: 'run', cfg: c });
+};
+
+// ---- resultado ------------------------------------------------------------------
 const disp = s => s == null ? '—' : (names[s] ?? String(s).replace(/^SPEAKER[_ ]?/, 'Locutor '));
 
 function render() {
   const turns = lastTurns;
   const spks = [...new Set(turns.map(t => t.speaker).filter(s => s != null))];
-  const dur = audio.length / SR;
   $('stats').textContent = `${turns.length} turno(s)` + (spks.length ? ` · ${spks.length} locutor(es)` : '') +
-    ` · ${fmtDur(lastSecs)} de processamento · ${(dur / lastSecs).toFixed(1)}× tempo real`;
+    ` · ${fmtDur(lastSecs)} de processamento · ${(audioDur / lastSecs).toFixed(1)}× tempo real`;
   $('turns').innerHTML = turns.map(t => `
     <div class="turn">
       <div>
@@ -1268,7 +1353,7 @@ function toSub(sep, vtt) {
     `${t.speaker != null ? disp(t.speaker) + ': ' : ''}${t.text.trim()}`);
   return (vtt ? 'WEBVTT\n\n' : '') + cues.join('\n\n') + '\n';
 }
-function flashBtn(b, t) {
+function flashBtn(b, t) {                          // reentrante: guarda o rótulo uma vez e cancela o timer pendente
   b.dataset.label ??= b.textContent;
   clearTimeout(+b.dataset.tid || 0);
   b.textContent = t;
@@ -1285,7 +1370,7 @@ $('json').onclick = () => dl(baseName() + '.json', JSON.stringify({
   turns: lastTurns.map(t => ({ ...t, name: t.speaker != null ? disp(t.speaker) : null })),
 }, null, 2), 'application/json');
 
-// ---- init --------------------------------------------------------------------
+// ---- init ---------------------------------------------------------------------
 $('c-remote').textContent = `~US$ ${PRECO['openai|whisper-1']}/min (OpenAI) a US$ ${PRECO['groq|whisper-large-v3-turbo']}/min (Groq)`;
 $('c-wx').textContent = `~US$ ${PRECO['whisperx|*']}/min`;
 marcarEngine(); syncCfg(); irPara(1);
