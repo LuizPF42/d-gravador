@@ -356,6 +356,9 @@ let asr = null, asrKey = '', segProc = null, segModel = null, embProc = null, em
 async function loadASR(c) {
   const key = `${c.model}|${c.device}|${c.dec}`;
   if (asrKey === key) return;
+  // Sem isto, trocar de modelo empilha os dois na memória e o navegador acaba
+  // matando o worker: depois de tentar o turbo, até o small passava a falhar.
+  if (asr) { try { await asr.dispose(); } catch {} asr = null; asrKey = ''; }
   // Encoder SEMPRE fp32. Testado numa RTX 3060 em WebGPU com whisper-base, 30s de
   // fala: fp32+q4 devolve 85 palavras corretas, enquanto fp16 devolve 1 palavra,
   // q4 entra em loop, bnb4 devolve lixo, uint8 devolve vazio e int8/q4f16 nem
@@ -1154,12 +1157,35 @@ document.querySelector('section[data-step="2"]').addEventListener('input', e => 
 // ---- worker ------------------------------------------------------------------
 // Blob para o app continuar sendo um arquivo só. O worker importa a biblioteca do
 // CDN por URL absoluta, o que funciona mesmo com o script vindo de blob:.
-const worker = new Worker(URL.createObjectURL(
-  new Blob([$('wsrc').textContent], { type: 'text/javascript' })), { type: 'module' });
+const WSRC = URL.createObjectURL(new Blob([$('wsrc').textContent], { type: 'text/javascript' }));
+let worker = null;
 
 let running = false, lastTurns = null, lastSecs = 0, result = null, names = {};
 
-worker.onmessage = e => {
+// Worker morto não ressuscita sozinho: sem recriar, uma falha deixava o app
+// inutilizável até recarregar a página, e como o PCM tinha sido transferido, nem
+// o áudio sobrava. Por isso a thread principal guarda uma cópia do áudio.
+function criarWorker() {
+  worker = new Worker(WSRC, { type: 'module' });
+  worker.onmessage = aoReceber;
+  worker.onerror = ev => {
+    const onde = ev.filename ? ` (${ev.filename}:${ev.lineno}:${ev.colno})` : '';
+    log('Falha no worker: ' + (ev.message || 'erro sem mensagem') + onde, 'err');
+    if (!ev.message) log('Worker sem mensagem costuma ser o navegador matando a thread por falta de memória. ' +
+      'Modelos maiores puxam mais: o encoder fp32 tem 336 MB no small, 1,2 GB no medium e 2,4 GB no turbo.', 'warn');
+    reiniciarWorker();
+  };
+  worker.onmessageerror = () => { log('Mensagem do worker não pôde ser desserializada.', 'err'); reiniciarWorker(); };
+  if (pcmRef) worker.postMessage({ t: 'audio', pcm: pcmRef, blob: sourceBlob, name: audioName });
+}
+function reiniciarWorker() {
+  try { worker.terminate(); } catch {}
+  criarWorker();
+  log('Worker reiniciado. Os modelos vão precisar carregar de novo, mas já estão em cache.', 'warn');
+  terminou();
+}
+
+const aoReceber = e => {
   const d = e.data;
   if (d.t === 'prog') progress(d.canal, d.label, d.pct, d.detalhe);
   else if (d.t === 'log') log(d.m, d.cls);
@@ -1182,22 +1208,13 @@ worker.onmessage = e => {
     terminou();
   }
 };
-worker.onerror = ev => {
-  // ErrorEvent não vira string útil: sem estes campos sai só "[object Event]"
-  const onde = ev.filename ? ` (${ev.filename}:${ev.lineno}:${ev.colno})` : '';
-  log('Falha no worker: ' + (ev.message || 'erro sem mensagem, provavelmente memória insuficiente') + onde, 'err');
-  if (!ev.message) log('Worker sem mensagem de erro costuma ser o navegador matando a thread por falta de memória. ' +
-    'O encoder fp32 do large-v3-turbo tem 2,4 GB e pode não caber. Tente o whisper-small.', 'warn');
-  terminou();
-};
-worker.onmessageerror = () => { log('Mensagem do worker não pôde ser desserializada.', 'err'); terminou(); };
 function terminou() { running = false; $('run').disabled = false; }
 
 // ---- passo 3: entrada de áudio -----------------------------------------------
-let audioDur = 0, audioName = '', sourceBlob = null;
+let audioDur = 0, audioName = '', sourceBlob = null, pcmRef = null;
 
 function decodeFail(err) {
-  audioDur = 0; audioName = ''; sourceBlob = null;
+  audioDur = 0; audioName = ''; sourceBlob = null; pcmRef = null;
   $('to4').disabled = true;
   $('fileinfo').innerHTML = `<span class="err">Não foi possível ler o áudio deste arquivo, por formato não suportado ou arquivo corrompido. (${esc(err.message)})</span>`;
 }
@@ -1207,9 +1224,11 @@ async function decode(blob, name) {
   const ctx = new AudioContext({ sampleRate: SR });   // Web Audio só existe na thread principal
   const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
   await ctx.close();
-  const pcm = new Float32Array(buf.getChannelData(0)); // cópia própria, para poder transferir
-  audioDur = pcm.length / SR; audioName = name; sourceBlob = blob;
-  worker.postMessage({ t: 'audio', pcm, blob, name }, [pcm.buffer]);
+  // Guarda o PCM aqui em vez de transferir: são 144 MB numa reunião de 38 min, e é o
+  // que permite reenviar para um worker recriado depois de uma falha.
+  pcmRef = new Float32Array(buf.getChannelData(0));
+  audioDur = pcmRef.length / SR; audioName = name; sourceBlob = blob;
+  worker.postMessage({ t: 'audio', pcm: pcmRef, blob, name });
   $('to4').disabled = false;
   $('fileinfo').innerHTML = `<b>${esc(name)}</b> · ${fmtDur(audioDur)} de áudio · ${MB(blob.size)}`;
 }
@@ -1396,6 +1415,7 @@ $('json').onclick = () => dl(baseName() + '.json', JSON.stringify({
 // ---- init ---------------------------------------------------------------------
 $('c-remote').textContent = `~US$ ${PRECO['openai|whisper-1']}/min (OpenAI) a US$ ${PRECO['groq|whisper-large-v3-turbo']}/min (Groq)`;
 $('c-wx').textContent = `~US$ ${PRECO['whisperx|*']}/min`;
+criarWorker();
 marcarEngine(); syncCfg(); irPara(1);
 </script>
 </body>
