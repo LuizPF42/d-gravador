@@ -2,7 +2,7 @@
 
 Transcrição de áudio com diarização (quem disse o quê) em um único `index.html`. Sem build, sem servidor, sem dependência instalada. A interface é um assistente de 5 passos: Modelo, Configurações, Arquivos, Estimativa, Confirmação.
 
-Todo o processamento roda num Web Worker, então a página continua respondendo enquanto trabalha, e **transcrição e diarização rodam ao mesmo tempo**: o tempo total é o da etapa mais lenta, não a soma das duas.
+O processamento roda num Web Worker quando o navegador permite, e aí a página continua respondendo enquanto trabalha e **transcrição e diarização rodam ao mesmo tempo**, com o tempo total sendo o da etapa mais lenta e não a soma. Onde worker não é permitido, como ao abrir o arquivo direto do disco, o app cai sozinho para execução na própria página, com o mesmo resultado.
 
 ## Três motores
 
@@ -33,15 +33,17 @@ Os tamanhos são grandes porque o encoder precisa rodar em fp32. Testado numa RT
 
 ## Como usar
 
-**Não abra o `index.html` clicando duas vezes.** Em `file://` o navegador dá à página uma origem opaca, e nesse modo o Web Worker que faz todo o processamento não consegue nem carregar — ele morre com um erro vazio. O cache de modelos e o microfone também não funcionam. A própria página detecta isso e avisa.
+**Funciona clicando duas vezes no `index.html`.** Em `file://` o navegador dá à página uma origem opaca e não deixa criar Web Worker, então o app detecta isso sozinho e roda o processamento na própria thread da interface. O resultado é o mesmo; o custo é que a página trava por instantes durante a execução e as duas etapas deixam de correr em paralelo de verdade.
 
-Sirva a pasta por um servidor local. O repositório traz um que só precisa do Node:
+Para a versão fluida, sirva a pasta e abra `http://localhost:8099`:
 
 ```bash
-node servir.mjs
+py -m http.server 8099
 ```
 
-Abra `http://localhost:8099` e siga os passos. Entrada por arquivo, arrastar e soltar, microfone ou URL direta. Saída em turnos por locutor na tela, com exportação em TXT, SRT, VTT e JSON. Clicar no nome do locutor renomeia.
+No Windows use `py`: o `python` costuma ser o atalho vazio da Microsoft Store. Se preferir Node, o repositório traz `node servir.mjs`, que faz o mesmo.
+
+Depois é só seguir os passos. Entrada por arquivo, arrastar e soltar, microfone ou URL direta. Saída em turnos por locutor na tela, com exportação em TXT, SRT, VTT e JSON. Clicar no nome do locutor renomeia.
 
 ## Diarização
 

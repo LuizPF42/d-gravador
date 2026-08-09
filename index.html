@@ -89,18 +89,17 @@
   <h1>Transcrição e Diarização de Áudio</h1>
   <p class="sub">Transcrição com Whisper e diarização (quem disse o quê) com pyannote.</p>
 
-  <div class="card" id="avisoFile" hidden style="border-color:var(--err)">
-    <h2 style="color:var(--err)">Esta página precisa ser servida por um servidor</h2>
-    <p class="desc">Você abriu o arquivo direto do disco (<code>file://</code>), e assim o navegador dá à página uma
-    origem opaca. Nesse modo o Web Worker que faz todo o processamento não consegue nem carregar, e morre com um erro
-    vazio. O cache de modelos e o microfone também não funcionam.</p>
-    <p class="desc">Abra um terminal na pasta do <code>index.html</code> e rode um destes, depois acesse
-    <b>http://localhost:8099</b>:</p>
-    <pre style="background:var(--bg);padding:12px;border-radius:8px;overflow-x:auto;font-size:13px"><code>node servir.mjs
-npx --yes serve -l 8099 .
-python -m http.server 8099</code></pre>
-    <p class="help">O <code>servir.mjs</code> vem junto no repositório e só precisa do Node. Os outros dois servem
-    igual, se você já tiver npx ou Python.</p>
+  <div class="card" id="avisoFile" hidden style="border-color:var(--warn)">
+    <h3 style="color:var(--warn)">Rodando sem thread separada</h3>
+    <p class="desc">O navegador não deixou criar um Web Worker aqui, o que acontece ao abrir o arquivo direto do disco
+    (<code>file://</code>), porque a página fica com origem opaca. <b>Tudo funciona assim mesmo</b>, mas o
+    processamento divide a thread com a interface, então a página trava por alguns instantes durante a execução, e
+    transcrição e diarização deixam de correr em paralelo de verdade.</p>
+    <p class="desc">Para ter a versão fluida, sirva a pasta e abra por <b>http://localhost:8099</b>:</p>
+    <pre style="background:var(--bg);padding:12px;border-radius:8px;overflow-x:auto;font-size:13px"><code>py -m http.server 8099
+node servir.mjs</code></pre>
+    <p class="help">No Windows use <code>py</code>, porque o <code>python</code> costuma ser o atalho vazio da
+    Microsoft Store. O <code>servir.mjs</code> vem junto no repositório e só precisa do Node.</p>
   </div>
 
   <div class="steps" id="steps"></div>
@@ -315,14 +314,27 @@ python -m http.server 8099</code></pre>
 // WORKER — todo o trabalho pesado. A thread principal só cuida da interface.
 // Carregado a partir de um Blob para o app continuar sendo um arquivo só.
 // ============================================================================
-import {
-  pipeline, AutoProcessor, AutoModel, AutoModelForAudioFrameClassification, WhisperTextStreamer, env
-} from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.6';
-
-env.allowLocalModels = false;                      // só modelos do HF Hub, cacheados pelo browser
+// Import DINÂMICO, não estático, de propósito: assim este mesmo texto roda como
+// worker módulo, como worker clássico e como módulo injetado na própria página,
+// que é o que salva o caso file://, onde worker por Blob não carrega.
+const CDN = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.6';
+let TJS = null;
+async function lib() {
+  if (!TJS) {
+    TJS = await import(CDN);
+    TJS.env.allowLocalModels = false;              // só modelos do HF Hub, cacheados pelo browser
+  }
+  return TJS;
+}
 
 const SR = 16000;
-const post = o => self.postMessage(o);
+// Canal de mensagens: no worker é postMessage; na página, a cola instala um objeto
+// em self.__canal que entrega direto, sem serializar.
+const CANAL = self.__canal ?? {
+  enviar: o => self.postMessage(o),
+  receber: cb => { self.onmessage = e => cb(e.data); },
+};
+const post = o => CANAL.enviar(o);
 const log = (m, cls = '') => post({ t: 'log', m, cls });
 
 // Um worker morto por memória não consegue relatar nada, e o ErrorEvent que chega
@@ -398,6 +410,7 @@ async function loadASR(c) {
   log(`Carregando ${c.model.split('/')[1]} com encoder fp32 e decoder ${dec} em ${c.device}.` + (mem ? ` Memória: ${mem}.` : ''));
   if (c.tamMB) log(`Se for o primeiro uso deste modelo, o download é de cerca de ${c.tamMB} MB. ` +
     'Arquivos de dados externos não reportam progresso, então a barra pode ficar em 100% enquanto o download continua.');
+  const { pipeline } = await lib();
   asr = await pipeline('automatic-speech-recognition', c.model, {
     device: c.device,
     dtype: { encoder_model: 'fp32', decoder_model_merged: dec },
@@ -415,6 +428,7 @@ async function loadDiarizer() {
   if (!segModel) {
     prog('diar', 'Carregando diarizador', null, 'pyannote-segmentation-3.0');
     const id = 'onnx-community/pyannote-segmentation-3.0';
+    const { AutoProcessor, AutoModelForAudioFrameClassification } = await lib();
     segProc = await AutoProcessor.from_pretrained(id);
     // WebGPU não suporta este modelo: onnxruntime#21386. O demo oficial fixa wasm igual.
     segModel = await AutoModelForAudioFrameClassification.from_pretrained(id,
@@ -423,6 +437,7 @@ async function loadDiarizer() {
   if (!embModel) {
     prog('diar', 'Carregando modelo de voz', null, 'wespeaker-voxceleb-resnet34-LM');
     const id = 'onnx-community/wespeaker-voxceleb-resnet34-LM';
+    const { AutoProcessor, AutoModel } = await lib();
     embProc = await AutoProcessor.from_pretrained(id);
     embModel = await AutoModel.from_pretrained(id, { dtype: 'fp32', progress_callback: pc });
   }
@@ -621,6 +636,7 @@ async function localTranscribe(c) {
     const eta = curT > 3 && el > 3 ? ` · faltam ~${fmtDur((duration - curT) * el / curT)}` : '';
     prog('asr', 'Transcrevendo', curT / duration * 100, `${fmt(curT)} / ${fmt(duration)} · ${(tokens / el).toFixed(1)} tok/s${eta}`);
   };
+  const { WhisperTextStreamer } = await lib();
   const streamer = new WhisperTextStreamer(asr.tokenizer, {
     time_precision: (asr.processor.feature_extractor.config.chunk_length ?? 30) /
                     (asr.model.config.max_source_positions ?? 1500),
@@ -903,11 +919,10 @@ async function run(c) {
   }
 }
 
-self.onmessage = async e => {
-  const d = e.data;
+CANAL.receber(d => {
   if (d.t === 'audio') { audio = d.pcm; sourceBlob = d.blob; audioName = d.name; return; }
   if (d.t === 'run') run(d.cfg);
-};
+});
 </script>
 
 <script type="module">
@@ -1186,8 +1201,9 @@ document.querySelector('section[data-step="2"]').addEventListener('input', e => 
 // ---- worker ------------------------------------------------------------------
 // Blob para o app continuar sendo um arquivo só. O worker importa a biblioteca do
 // CDN por URL absoluta, o que funciona mesmo com o script vindo de blob:.
-const WSRC = URL.createObjectURL(new Blob([$('wsrc').textContent], { type: 'text/javascript' }));
-let worker = null;
+const FONTE = $('wsrc').textContent;
+let worker = null, modo = '';                      // 'worker módulo' | 'worker clássico' | 'página'
+let enviarAoCompute = () => {};
 
 let running = false, lastTurns = null, lastSecs = 0, result = null, names = {}, memWorker = '';
 
@@ -1195,36 +1211,72 @@ let running = false, lastTurns = null, lastSecs = 0, result = null, names = {}, 
 // inutilizável até recarregar a página, e como o PCM tinha sido transferido, nem
 // o áudio sobrava. Por isso a thread principal guarda uma cópia do áudio.
 let workerPronto = false, reinicios = 0;
-function criarWorker() {
-  workerPronto = false;
-  worker = new Worker(WSRC, { type: 'module' });
-  worker.onmessage = aoReceber;
-  worker.onerror = ev => {
-    const onde = ev.filename ? ` (${ev.filename}:${ev.lineno}:${ev.colno})` : '';
-    log('Falha no worker: ' + (ev.message || 'erro sem mensagem') + onde, 'err');
-    if (!workerPronto) {                           // nem chegou a carregar: reiniciar só repetiria
-      log('O worker morreu antes de terminar de carregar, então não é o modelo: é o próprio carregamento ' +
-          'do módulo que falha. Verifique se a página tem acesso a cdn.jsdelivr.net e olhe o console (F12) ' +
-          'para o erro cru.', 'err');
-      return terminou();
-    }
-    if (++reinicios > 2) {
-      log('O worker morreu três vezes. Parei de reiniciar para não ficar em laço. Recarregue a página ' +
-          '(Ctrl+Shift+R) e tente um modelo menor.', 'err');
-      return terminou();
-    }
-    log('Worker sem mensagem costuma ser o navegador matando a thread por falta de memória.', 'warn');
-    reiniciarWorker();
+
+// Tenta um worker e espera ele dizer que carregou. Em file:// a origem é opaca e o
+// worker por Blob morre com ErrorEvent vazio, então não adianta perguntar antes: só
+// tentando dá para saber.
+function tentarWorker(tipo, ms = 8000) {
+  return new Promise(resolve => {
+    let w, pronto = false;
+    try {
+      const url = URL.createObjectURL(new Blob([FONTE], { type: 'text/javascript' }));
+      w = new Worker(url, tipo === 'module' ? { type: 'module' } : undefined);
+    } catch { return resolve(null); }
+    const fim = ok => { if (!ok) { try { w.terminate(); } catch {} } resolve(ok ? w : null); };
+    w.onmessage = e => { if (e.data?.t === 'pronto') { pronto = true; fim(true); } };
+    w.onerror = () => { if (!pronto) fim(false); };
+    setTimeout(() => { if (!pronto) fim(false); }, ms);
+  });
+}
+
+// Último recurso: roda o MESMO código na página, via script module inline. Não usa
+// Blob nem worker, então funciona em file://. O custo é perder a thread separada.
+function usarPagina() {
+  self.__canal = {
+    enviar: msg => aoReceber({ data: msg }),
+    receber: cb => { enviarAoCompute = msg => cb(msg); },
   };
-  worker.onmessageerror = () => { log('Mensagem do worker não pôde ser desserializada.', 'err'); terminou(); };
+  const s = document.createElement('script');
+  s.type = 'module';
+  s.textContent = FONTE;
+  document.head.appendChild(s);
+  modo = 'página';
+}
+
+async function iniciarCompute() {
+  for (const tipo of ['module', 'classic']) {
+    const w = await tentarWorker(tipo);
+    if (w) {
+      worker = w; workerPronto = true;
+      modo = tipo === 'module' ? 'worker módulo' : 'worker clássico';
+      enviarAoCompute = (msg, transfer) => worker.postMessage(msg, transfer);
+      worker.onmessage = aoReceber;
+      worker.onerror = aoFalharWorker;
+      worker.onmessageerror = () => { log('Mensagem do worker não pôde ser desserializada.', 'err'); terminou(); };
+      return;
+    }
+  }
+  usarPagina();
+}
+
+function aoFalharWorker(ev) {
+  const onde = ev.filename ? ` (${ev.filename}:${ev.lineno}:${ev.colno})` : '';
+  log('Falha no worker: ' + (ev.message || 'erro sem mensagem') + onde, 'err');
+  if (++reinicios > 2) {
+    log('O worker morreu três vezes. Parei de reiniciar para não ficar em laço. Recarregue a página ' +
+        '(Ctrl+Shift+R) e tente um modelo menor.', 'err');
+    return terminou();
+  }
+  log('Worker sem mensagem costuma ser o navegador matando a thread por falta de memória.', 'warn');
+  reiniciarWorker();
 }
 async function reiniciarWorker() {
   try { worker.terminate(); } catch {}
-  criarWorker();
-  log(`Worker reiniciado (${reinicios}/2). Os modelos vão carregar de novo, mas já estão em cache.`, 'warn');
+  await iniciarCompute();
+  log(`Reiniciado (${reinicios}/2) em modo ${modo}. Os modelos vão carregar de novo, mas já estão em cache.`, 'warn');
   terminou();
   if (sourceBlob) {                                // redecodifica em vez de manter cópia parada na memória
-    try { await decode(sourceBlob, audioName); log('Áudio recarregado no worker novo.'); }
+    try { await decode(sourceBlob, audioName); log('Áudio recarregado.'); }
     catch { log('Não consegui recarregar o áudio. Selecione o arquivo de novo no passo 3.', 'err'); }
   }
 }
@@ -1275,7 +1327,7 @@ async function decode(blob, name) {
   // a partir do blob original, que é pequeno.
   const pcm = new Float32Array(buf.getChannelData(0));
   audioDur = pcm.length / SR; audioName = name; sourceBlob = blob;
-  worker.postMessage({ t: 'audio', pcm, blob, name }, [pcm.buffer]);
+  enviarAoCompute({ t: 'audio', pcm, blob, name }, [pcm.buffer]);
   $('to4').disabled = false;
   $('fileinfo').innerHTML = `<b>${esc(name)}</b> · ${fmtDur(audioDur)} de áudio · ${MB(blob.size)}`;
 }
@@ -1409,7 +1461,7 @@ $('run').onclick = () => {
       `, áudio de ${fmtDur(audioDur)}` +
       (m ? `. Aba usando ${(m.usedJSHeapSize / 1048576).toFixed(0)} MB de ${(m.jsHeapSizeLimit / 1048576).toFixed(0)} MB` : '') +
       (memWorker ? `. Worker no início: ${memWorker}` : '') + '.');
-  worker.postMessage({ t: 'run', cfg: c });
+  enviarAoCompute({ t: 'run', cfg: c });
 };
 
 // ---- resultado ------------------------------------------------------------------
@@ -1469,13 +1521,14 @@ $('c-remote').textContent = `~US$ ${PRECO['openai|whisper-1']}/min (OpenAI) a US
 $('c-wx').textContent = `~US$ ${PRECO['whisperx|*']}/min`;
 // Em file:// a origem é opaca e um module worker por Blob não carrega: ele morre com
 // ErrorEvent vazio, que é indistinguível de morte por memória. Avisa antes de tentar.
-if (location.protocol === 'file:') {
-  $('avisoFile').hidden = false;
-  document.querySelectorAll('.steps, section[data-step]').forEach(el => el.hidden = true);
-} else {
-  criarWorker();
-  marcarEngine(); syncCfg(); irPara(1);
-}
+marcarEngine(); syncCfg(); irPara(1);
+(async () => {
+  await iniciarCompute();
+  if (modo === 'página') {
+    $('avisoFile').hidden = false;
+    log('Rodando na própria página, sem thread separada: worker não disponível aqui.', 'warn');
+  }
+})();
 </script>
 </body>
 </html>
