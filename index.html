@@ -203,7 +203,7 @@
       <div class="field">
         <label class="top" for="nspk">Número estimado de falantes</label>
         <input type="number" id="nspk" min="0" max="12" step="1">
-        <p class="help">Se você sabe quantas pessoas falam, informe aqui, porque melhora bastante a precisão da separação. Por exemplo 2 para uma entrevista, 3 para uma reunião pequena. <b>0 significa descobrir sozinho</b>: o app agrupa as vozes e mantém só os grupos com pelo menos 4% da fala, descartando fragmentos. Só tem efeito com a diarização ligada.</p>
+        <p class="help"><b>Informe se você souber.</b> Numa entrevista você sabe: são 2. Com o número informado o app corta o agrupamento de vozes exatamente nesse ponto, em vez de adivinhar por limiar, e o resultado passa a ser determinístico. <b>0 significa descobrir sozinho</b>, o que é uma estimativa e pode errar quando alguém fala pouco ou as vozes são parecidas. Só tem efeito com a diarização ligada.</p>
       </div>
 
       <details>
@@ -709,6 +709,10 @@ async function loadASR(modelId, device) {
     progress_callback: onProgress,
   });
   asrDec = dec;
+  if (device === 'webgpu') {                       // como no demo oficial do transformers.js:
+    progress('Compilando shaders', null);          // uma passada boba compila tudo antes do trabalho real
+    await asr(new Float32Array(SR), { language: 'en' });
+  }
   asrKey = key;
 }
 async function loadDiarizer(comEmb) {
@@ -717,7 +721,9 @@ async function loadDiarizer(comEmb) {
     progress('Carregando diarizador', null, 'pyannote-segmentation-3.0');
     const id = 'onnx-community/pyannote-segmentation-3.0';
     segProc = await AutoProcessor.from_pretrained(id);
-    segModel = await AutoModelForAudioFrameClassification.from_pretrained(id, { dtype: 'fp32', progress_callback: onProgress });
+    // WebGPU não suporta este modelo: onnxruntime#21386. O demo oficial fixa wasm igual.
+    segModel = await AutoModelForAudioFrameClassification.from_pretrained(id,
+      { device: 'wasm', dtype: 'fp32', progress_callback: onProgress });
   }
   if (comEmb && !embModel) {
     files.clear();
@@ -733,7 +739,8 @@ async function loadDiarizer(comEmb) {
 // a aba. O pyannote foi treinado em janelas de 10s, então processamos em janelas e
 // reidentificamos o locutor globalmente por embedding de voz (o que o WhisperX faz com
 // o pipeline completo do pyannote). Pico de memória medido: ~360 MB para 37,5 min.
-const SEG_W = 10 * SR, MIN_EMB = 0.7, MAX_EMB = 3.0;
+const SEG_W = 10 * SR;                             // janela de segmentação (tamanho de treino)
+const EMB_W = 3.0, EMB_STEP = 2.0, MIN_EMB = 0.7;  // janela deslizante de embedding de voz
 
 async function diarize(nspk) {
   const dur = audio.length / SR;
@@ -747,117 +754,160 @@ async function diarize(nspk) {
       const label = segModel.config.id2label[s.id];
       // id 0 é NO_SPEAKER e ids 4+ são classes de fala sobreposta, nenhum é locutor real
       if (!/^SPEAKER_\d+$/.test(label) || s.confidence <= 0.5) continue;
-      raw.push({ start: base + s.start, end: base + s.end });
+      // guarda o rótulo local e a janela: só valem dentro da janela, mas impedem que
+      // a fusão abaixo cole falas de pessoas diferentes num trecho só
+      raw.push({ start: base + s.start, end: base + s.end, wi: i, local: label });
     }
     if (i % 4 === 0) { progress('Diarizando: detectando fala', off / audio.length * 35,
       `${fmt(off / SR)} / ${fmt(dur)}`); await yield_(); }
   }
   if (!raw.length) return [];
 
-  // junta trechos colados que a janela partiu
+  // junta trechos colados que a janela partiu, mas só do mesmo locutor local
   const segs = [raw[0]];
   for (const s of raw.slice(1)) {
     const last = segs.at(-1);
-    if (s.start - last.end < 0.15) last.end = Math.max(last.end, s.end); else segs.push(s);
+    if (s.wi === last.wi && s.local === last.local && s.start - last.end < 0.15) last.end = Math.max(last.end, s.end);
+    else segs.push(s);
   }
-  const alvos = segs.filter(s => s.end - s.start >= MIN_EMB);
-  if (alvos.length < 2) return segs.map(s => ({ ...s, label: 'SPEAKER_1' }));
+  // Um embedding por janela deslizante dentro da fala, não um por trecho. É o que o
+  // pyannote faz, e a densidade é o que torna a clusterização estável: medido em três
+  // casos de teste, com 1 embedding por trecho (0,15/s) nenhum min_cluster_size acerta,
+  // e com janela de 2s (0,46/s) todos acertam. O custo é 2,4× no tempo de extração.
+  const janelas = [];
+  segs.forEach((s, si) => {
+    for (let t = s.start; t + MIN_EMB <= s.end; t += EMB_STEP) {
+      const w = Math.min(EMB_W, s.end - t);
+      if (w < MIN_EMB) break;
+      janelas.push({ si, mid: t + w / 2, w });
+    }
+  });
+  if (janelas.length < 2) return segs.map(s => ({ ...s, label: 'SPEAKER_1' }));
 
   const embs = [];
-  for (let i = 0; i < alvos.length; i++) {
-    const s = alvos[i], mid = (s.start + s.end) / 2, half = Math.min(MAX_EMB, s.end - s.start) / 2;
-    const a = Math.max(0, Math.round((mid - half) * SR)), z = Math.min(audio.length, Math.round((mid + half) * SR));
+  for (let i = 0; i < janelas.length; i++) {
+    const j = janelas[i];
+    const a = Math.max(0, Math.round((j.mid - j.w / 2) * SR)), z = Math.min(audio.length, Math.round((j.mid + j.w / 2) * SR));
     const out = await embModel(await embProc(audio.subarray(a, z)));
     const t = out.embeddings ?? out.logits ?? Object.values(out)[0];
     const v = Float32Array.from(t.data);
     let n = 0; for (const x of v) n += x * x; n = Math.sqrt(n) || 1;
     for (let k = 0; k < v.length; k++) v[k] /= n;
     embs.push(v);
-    if (i % 8 === 0) { progress('Diarizando: identificando vozes', 35 + i / alvos.length * 60,
-      `${i} / ${alvos.length} trechos`); await yield_(); }
+    if (i % 8 === 0) { progress('Diarizando: identificando vozes', 35 + i / janelas.length * 60,
+      `${i} / ${janelas.length} janelas`); await yield_(); }
   }
 
   progress('Diarizando: agrupando locutores', 97);
   await yield_();
-  const lab = agrupar(embs, alvos, dur, nspk);
-  alvos.forEach((s, i) => { s.label = `SPEAKER_${lab[i] + 1}`; });
+  const lab = agrupar(embs, nspk);
 
-  // trechos curtos demais para embedding herdam o locutor do vizinho mais próximo
+  // cada trecho fica com o locutor que domina as suas janelas, por tempo
+  const votos = segs.map(() => ({}));
+  janelas.forEach((j, i) => { votos[j.si][lab[i]] = (votos[j.si][lab[i]] ?? 0) + j.w; });
+  segs.forEach((s, si) => {
+    const v = votos[si], ks = Object.keys(v);
+    if (ks.length) s.label = `SPEAKER_${+ks.reduce((a, b) => v[a] >= v[b] ? a : b) + 1}`;
+  });
+
+  // trechos curtos demais para render uma janela herdam o vizinho mais próximo
+  const comLabel = segs.filter(s => s.label);
   for (const s of segs) {
     if (s.label) continue;
     let melhor = null, d = Infinity;
-    for (const a of alvos) {
+    for (const a of comLabel) {
       const dd = s.start > a.end ? s.start - a.end : a.start > s.end ? a.start - s.end : 0;
       if (dd < d) { d = dd; melhor = a; }
     }
     s.label = melhor?.label ?? 'SPEAKER_1';
   }
   const nomes = new Set(segs.map(s => s.label));
-  log(`${segs.length} trechos de fala, ${nomes.size} locutor(es).`);
+  log(`${segs.length} trechos de fala, ${janelas.length} janelas de voz, ${nomes.size} locutor(es).`);
   return segs;
 }
 
-// Aglomerativa average-linkage (UPGMA) via Lance-Williams, distância cosseno.
-function agrupar(vs, segs, dur, forcedK) {
-  const n = vs.length, dim = vs[0].length;
-  const D = Array.from({ length: n }, () => new Float64Array(n));
-  for (let i = 0; i < n; i++)
-    for (let j = i + 1; j < n; j++) {
-      let d = 0; for (let t = 0; t < dim; t++) d += vs[i][t] * vs[j][t];
-      D[i][j] = D[j][i] = 1 - d;
-    }
-  const corta = k => {
-    const size = new Array(n).fill(1), alive = new Array(n).fill(true), parent = new Array(n).fill(-1);
-    const M = D.map(r => Float64Array.from(r));
-    let live = n;
-    while (live > 1) {
-      let best = Infinity, bi = -1, bj = -1;
-      for (let i = 0; i < n; i++) { if (!alive[i]) continue;
-        for (let j = i + 1; j < n; j++) { if (!alive[j]) continue;
-          if (M[i][j] < best) { best = M[i][j]; bi = i; bj = j; } } }
-      if (k ? live <= k : best > 0.5) break;
-      for (let c = 0; c < n; c++) { if (!alive[c] || c === bi || c === bj) continue;
-        M[bi][c] = M[c][bi] = (size[bi] * M[bi][c] + size[bj] * M[bj][c]) / (size[bi] + size[bj]); }
-      size[bi] += size[bj]; alive[bj] = false; parent[bj] = bi; live--;
-    }
-    const root = x => { while (parent[x] >= 0) x = parent[x]; return x; };
-    const ids = new Map(), lab = [];
-    for (let i = 0; i < n; i++) { const r = root(i); if (!ids.has(r)) ids.set(r, ids.size); lab.push(ids.get(r)); }
-    return lab;
-  };
-  if (forcedK) return corta(Math.min(forcedK, n));
+// Clusterização com a MECÂNICA do pyannote/speaker-diarization-3.1 — corta o
+// dendrograma, mantém só os grupos com pelo menos min_cluster_size membros e
+// reatribui os pequenos ao centróide grande mais próximo — mas com ligação e limiar
+// medidos aqui, porque os do config.yaml deles não transferem: o pyannote extrai um
+// embedding por locutor com máscara de ativação, e aqui é recorte cru de áudio.
+//
+// Medido em 4 casos com verdade conhecida (clipe de 90s com 2 vozes, dois trechos de
+// 10 min com 2 vozes cada, e os dois concatenados, que têm 3 vozes por compartilharem
+// um participante):
+//   centroid 0.7045 (config oficial)  3/4  — funde as duas vozes no clipe curto
+//   average  1.05 a 1.25              4/4  — platô largo, daí o 1.15 do meio
+//   complete qualquer limiar          <=2/4
+// Distância euclidiana sobre embeddings unit-normalizados; 1.15 equivale a 0.66 de
+// distância cosseno. min_cluster_size e a heurística para poucos embeddings vêm do
+// pyannote sem alteração.
+const CLUST = { threshold: 1.15, minSize: 12 };
 
-  // Automático: corta fino, conta só quem tem fala relevante e reatribui ao centróide
-  // mais próximo. Validado no áudio de teste: acha 2 locutores igual ao k forçado.
-  const lab = corta(null);
-  const fala = {};
-  segs.forEach((s, i) => { fala[lab[i]] = (fala[lab[i]] ?? 0) + (s.end - s.start); });
-  const ranking = Object.entries(fala).sort((a, b) => b[1] - a[1]);
-  const reais = ranking.filter(([, v]) => v >= Math.max(6, dur * 0.04)).map(([c]) => +c);
-  if (reais.length < 2) {
-    // Antes isto colapsava tudo num locutor só, calado. Se o segundo maior grupo
-    // ainda tem fala relevante em relação ao primeiro, é um interlocutor de verdade
-    // que ficou abaixo do corte absoluto; senão, avisa que só achou uma voz.
-    if (ranking.length >= 2 && ranking[1][1] >= ranking[0][1] * 0.25) {
-      reais.length = 0; reais.push(+ranking[0][0], +ranking[1][0]);
-      log(`Diarização automática: o segundo locutor ficou abaixo do corte de ${Math.max(6, dur * 0.04).toFixed(0)}s ` +
-          `mas tem ${ranking[1][1].toFixed(0)}s de fala, então foi mantido.`, 'warn');
-    } else {
-      log('Diarização automática encontrou uma voz só. Se o áudio tem mais de uma pessoa, ' +
-          'informe o número de falantes no passo de Configurações.', 'warn');
-      return lab.map(() => 0);
-    }
+function agrupar(vs, forcedK) {
+  const n = vs.length, dim = vs[0].length;
+  if (n <= 1) return new Array(n).fill(0);
+  const minSize = Math.min(CLUST.minSize, Math.max(1, Math.round(0.1 * n)));
+  const dEuc = (a, b) => { let s = 0; for (let t = 0; t < dim; t++) { const d = a[t] - b[t]; s += d * d; } return Math.sqrt(s); };
+
+  // Uma passagem de average linkage (UPGMA) até o fim, guardando a ordem das fusões,
+  // a distância de cada uma e quantos grupos GRANDES restaram. Depois escolhe onde
+  // cortar: no limiar (automático) ou onde há exatamente K grupos grandes (informado).
+  // Contar grupos grandes, e não grupos vivos, é o que impede um punhado de outliers
+  // de ocupar o lugar de um locutor quando o número é informado.
+  const D = Array.from({ length: n }, () => new Float64Array(n).fill(Infinity));
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) D[i][j] = D[j][i] = dEuc(vs[i], vs[j]);
+  const cont = new Array(n).fill(1), vivo = new Array(n).fill(true);
+  const fusoes = [];
+  let qGrandes = minSize <= 1 ? n : 0;
+  for (let passo = 0; passo < n - 1; passo++) {
+    let melhor = Infinity, bi = -1, bj = -1;
+    for (let i = 0; i < n; i++) { if (!vivo[i]) continue;
+      for (let j = i + 1; j < n; j++) { if (!vivo[j]) continue;
+        if (D[i][j] < melhor) { melhor = D[i][j]; bi = i; bj = j; } } }
+    if (bi < 0) break;
+    const ni = cont[bi], nj = cont[bj];
+    for (let k = 0; k < n; k++) { if (!vivo[k] || k === bi || k === bj) continue;
+      D[bi][k] = D[k][bi] = (ni * D[bi][k] + nj * D[bj][k]) / (ni + nj); }
+    cont[bi] = ni + nj; vivo[bj] = false;
+    if (ni >= minSize) qGrandes--;                 // atualiza a contagem só com o que mudou
+    if (nj >= minSize) qGrandes--;
+    if (cont[bi] >= minSize) qGrandes++;
+    fusoes.push({ bi, bj, d: melhor, grandes: qGrandes });
   }
-  const cents = reais.map(c => {
-    const m = new Float64Array(dim); let q = 0;
-    vs.forEach((v, i) => { if (lab[i] === c) { for (let t = 0; t < dim; t++) m[t] += v[t]; q++; } });
-    let nn = 0; for (const x of m) nn += x * x; nn = Math.sqrt(nn) || 1;
-    return Float64Array.from(m, x => x / nn);
-  });
-  return vs.map(v => {
-    let best = -Infinity, bi = 0;
-    cents.forEach((c, ci) => { let d = 0; for (let t = 0; t < dim; t++) d += v[t] * c[t]; if (d > best) { best = d; bi = ci; } });
-    return bi;
+
+  let corte = -1;                                  // índice da última fusão aplicada
+  if (forcedK) {
+    for (let t = 0; t < fusoes.length; t++) if (fusoes[t].grandes === forcedK) corte = t;
+    if (corte < 0) {                               // nenhum corte dá exatamente K grupos grandes
+      let melhorDif = Infinity;
+      fusoes.forEach((f, t) => { const dif = Math.abs(f.grandes - forcedK);
+        if (f.grandes >= 1 && dif <= melhorDif) { melhorDif = dif; corte = t; } });
+      const obtido = corte >= 0 ? fusoes[corte].grandes : 1;
+      if (obtido !== forcedK) log(`Diarização: foram pedidos ${forcedK} falantes mas as vozes se agrupam em ${obtido}. ` +
+        'Se o número estiver certo, o áudio pode ter vozes muito parecidas ou fala de menos de alguém.', 'warn');
+    }
+  } else {
+    for (let t = 0; t < fusoes.length; t++) { if (fusoes[t].d > CLUST.threshold) break; corte = t; }
+  }
+
+  const pai = new Array(n).fill(-1);               // reconstrói o estado até o corte
+  for (let t = 0; t <= corte; t++) pai[fusoes[t].bj] = fusoes[t].bi;
+  const raiz = x => { while (pai[x] >= 0) x = pai[x]; return x; };
+  const bruto = vs.map((_, i) => raiz(i));
+  const tam = {}; for (const r of bruto) tam[r] = (tam[r] ?? 0) + 1;
+  const gr = Object.keys(tam).map(Number).filter(r => tam[r] >= minSize);
+  if (!gr.length) { log('Diarização: nenhum grupo de voz atingiu o tamanho mínimo, tudo virou um locutor só.', 'warn'); return bruto.map(() => 0); }
+
+  const cenDe = r => { const c = new Float64Array(dim); let q = 0;
+    bruto.forEach((b, i) => { if (b === r) { for (let t = 0; t < dim; t++) c[t] += vs[i][t]; q++; } });
+    for (let t = 0; t < dim; t++) c[t] /= q || 1; return c; };
+  const cg = gr.map(cenDe);
+  const idx = new Map(gr.map((r, k) => [r, k]));
+  return bruto.map((r, i) => {                     // pequenos vão para o centróide grande mais próximo
+    if (idx.has(r)) return idx.get(r);
+    let melhor = Infinity, bk = 0;
+    cg.forEach((c, k) => { const d = dEuc(vs[i], c); if (d < melhor) { melhor = d; bk = k; } });
+    return bk;
   });
 }
 

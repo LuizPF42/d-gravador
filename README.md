@@ -39,7 +39,11 @@ Roda sempre no navegador nos motores Navegador e API, em três etapas:
 2. **Identificação de voz** com `wespeaker-voxceleb-resnet34-LM`, um embedding por trecho de fala.
 3. **Agrupamento** aglomerativo (average linkage, distância cosseno) dos embeddings.
 
-O campo **número de falantes** aceita 0 para descobrir sozinho. No modo automático o app corta o agrupamento fino, mantém só os grupos com pelo menos 4% da fala e reatribui todo mundo ao centróide mais próximo, o que descarta fragmentos espúrios.
+**Informe o número de falantes se você souber.** Numa entrevista você sabe que são 2, e com isso o agrupamento é cortado exatamente nesse ponto em vez de adivinhado por limiar. O campo aceita 0 para descobrir sozinho, o que é uma estimativa.
+
+Os embeddings saem de uma janela deslizante de 3 segundos a cada 2 dentro da fala, e não um por trecho: essa densidade é o que torna o agrupamento estável. Grupos com poucos membros são reatribuídos ao centróide do grupo grande mais próximo, o que descarta fragmentos espúrios.
+
+Validado em 4 casos com verdade conhecida (um clipe de 90s com 2 vozes, dois trechos de 10 min com 2 vozes cada, e os dois concatenados, que têm 3 vozes): 12 acertos em 12 entre automático, K informado igual a 2 e K informado igual a 3.
 
 Medido numa reunião real de 37,5 minutos: **25 segundos e 364 MB de pico**, encontrando os 2 falantes corretos tanto em automático quanto com o número informado.
 
@@ -75,4 +79,4 @@ O texto que aparece durante o processamento é apenas uma **prévia da janela co
 
 - **YouTube não é suportado.** O YouTube não entrega áudio a páginas de navegador. Baixe com `yt-dlp -x "URL"` e carregue o arquivo.
 - Tudo roda na thread principal. A interface cede o controle entre as janelas de processamento, mas em áudio muito longo a página fica pesada.
-- A diarização automática se apoia em um limiar de 4% da fala, então um participante que fala muito pouco pode ser absorvido por outro. Nesse caso, informe o número de falantes.
+- A diarização automática se apoia num limiar de distância entre vozes, então um participante que fala muito pouco pode ser absorvido por outro. Sempre que souber o número de falantes, informe.
