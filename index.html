@@ -310,6 +310,19 @@ env.allowLocalModels = false;                      // só modelos do HF Hub, cac
 const SR = 16000;
 const post = o => self.postMessage(o);
 const log = (m, cls = '') => post({ t: 'log', m, cls });
+
+// Um worker morto por memória não consegue relatar nada, e o ErrorEvent que chega
+// na página vem vazio. Estes três avisam antes de morrer, quando dá, e o 'pronto'
+// distingue "não conseguiu nem carregar" de "morreu trabalhando".
+self.addEventListener('error', e =>
+  log(`Erro no worker: ${e.message || '(sem mensagem)'} @ ${e.filename || '?'}:${e.lineno ?? '?'}`, 'err'));
+self.addEventListener('unhandledrejection', e =>
+  log(`Promessa rejeitada no worker: ${e.reason?.message ?? e.reason}`, 'err'));
+const memoria = () => {
+  const m = self.performance?.memory;
+  return m ? `${(m.usedJSHeapSize / 1048576).toFixed(0)}MB usados de ${(m.jsHeapSizeLimit / 1048576).toFixed(0)}MB` : null;
+};
+post({ t: 'pronto', memoria: memoria() });
 // Progresso e prévia saem a cada token gerado. Sem limitar a taxa, um clipe curto
 // manda milhares de mensagens e a thread principal passa mais tempo redesenhando
 // texto do que respondendo: medido 8,9s de bloqueio no pior caso. 10 por segundo
@@ -367,6 +380,8 @@ async function loadASR(c) {
   // CPU, porque 'q8' aponta para _quantized.onnx, que falha ao carregar.
   const dec = c.dec !== 'auto' ? c.dec : c.device === 'webgpu' ? 'q4' : 'int8';
   prog('asr', 'Carregando modelo', null, c.model);
+  const mem = memoria();
+  log(`Carregando ${c.model.split('/')[1]} com encoder fp32 e decoder ${dec} em ${c.device}.` + (mem ? ` Memória: ${mem}.` : ''));
   if (c.tamMB) log(`Se for o primeiro uso deste modelo, o download é de cerca de ${c.tamMB} MB. ` +
     'Arquivos de dados externos não reportam progresso, então a barra pode ficar em 100% enquanto o download continua.');
   asr = await pipeline('automatic-speech-recognition', c.model, {
@@ -1160,34 +1175,50 @@ document.querySelector('section[data-step="2"]').addEventListener('input', e => 
 const WSRC = URL.createObjectURL(new Blob([$('wsrc').textContent], { type: 'text/javascript' }));
 let worker = null;
 
-let running = false, lastTurns = null, lastSecs = 0, result = null, names = {};
+let running = false, lastTurns = null, lastSecs = 0, result = null, names = {}, memWorker = '';
 
 // Worker morto não ressuscita sozinho: sem recriar, uma falha deixava o app
 // inutilizável até recarregar a página, e como o PCM tinha sido transferido, nem
 // o áudio sobrava. Por isso a thread principal guarda uma cópia do áudio.
+let workerPronto = false, reinicios = 0;
 function criarWorker() {
+  workerPronto = false;
   worker = new Worker(WSRC, { type: 'module' });
   worker.onmessage = aoReceber;
   worker.onerror = ev => {
     const onde = ev.filename ? ` (${ev.filename}:${ev.lineno}:${ev.colno})` : '';
     log('Falha no worker: ' + (ev.message || 'erro sem mensagem') + onde, 'err');
-    if (!ev.message) log('Worker sem mensagem costuma ser o navegador matando a thread por falta de memória. ' +
-      'Modelos maiores puxam mais: o encoder fp32 tem 336 MB no small, 1,2 GB no medium e 2,4 GB no turbo.', 'warn');
+    if (!workerPronto) {                           // nem chegou a carregar: reiniciar só repetiria
+      log('O worker morreu antes de terminar de carregar, então não é o modelo: é o próprio carregamento ' +
+          'do módulo que falha. Verifique se a página tem acesso a cdn.jsdelivr.net e olhe o console (F12) ' +
+          'para o erro cru.', 'err');
+      return terminou();
+    }
+    if (++reinicios > 2) {
+      log('O worker morreu três vezes. Parei de reiniciar para não ficar em laço. Recarregue a página ' +
+          '(Ctrl+Shift+R) e tente um modelo menor.', 'err');
+      return terminou();
+    }
+    log('Worker sem mensagem costuma ser o navegador matando a thread por falta de memória.', 'warn');
     reiniciarWorker();
   };
-  worker.onmessageerror = () => { log('Mensagem do worker não pôde ser desserializada.', 'err'); reiniciarWorker(); };
-  if (pcmRef) worker.postMessage({ t: 'audio', pcm: pcmRef, blob: sourceBlob, name: audioName });
+  worker.onmessageerror = () => { log('Mensagem do worker não pôde ser desserializada.', 'err'); terminou(); };
 }
-function reiniciarWorker() {
+async function reiniciarWorker() {
   try { worker.terminate(); } catch {}
   criarWorker();
-  log('Worker reiniciado. Os modelos vão precisar carregar de novo, mas já estão em cache.', 'warn');
+  log(`Worker reiniciado (${reinicios}/2). Os modelos vão carregar de novo, mas já estão em cache.`, 'warn');
   terminou();
+  if (sourceBlob) {                                // redecodifica em vez de manter cópia parada na memória
+    try { await decode(sourceBlob, audioName); log('Áudio recarregado no worker novo.'); }
+    catch { log('Não consegui recarregar o áudio. Selecione o arquivo de novo no passo 3.', 'err'); }
+  }
 }
 
 const aoReceber = e => {
   const d = e.data;
-  if (d.t === 'prog') progress(d.canal, d.label, d.pct, d.detalhe);
+  if (d.t === 'pronto') { workerPronto = true; if (d.memoria) memWorker = d.memoria; }
+  else if (d.t === 'prog') progress(d.canal, d.label, d.pct, d.detalhe);
   else if (d.t === 'log') log(d.m, d.cls);
   else if (d.t === 'live') $('live').textContent = d.text;
   else if (d.t === 'erro') { progress('asr', 'Erro', 0); log(d.m, 'err'); terminou(); }
@@ -1211,10 +1242,10 @@ const aoReceber = e => {
 function terminou() { running = false; $('run').disabled = false; }
 
 // ---- passo 3: entrada de áudio -----------------------------------------------
-let audioDur = 0, audioName = '', sourceBlob = null, pcmRef = null;
+let audioDur = 0, audioName = '', sourceBlob = null;
 
 function decodeFail(err) {
-  audioDur = 0; audioName = ''; sourceBlob = null; pcmRef = null;
+  audioDur = 0; audioName = ''; sourceBlob = null;
   $('to4').disabled = true;
   $('fileinfo').innerHTML = `<span class="err">Não foi possível ler o áudio deste arquivo, por formato não suportado ou arquivo corrompido. (${esc(err.message)})</span>`;
 }
@@ -1224,11 +1255,13 @@ async function decode(blob, name) {
   const ctx = new AudioContext({ sampleRate: SR });   // Web Audio só existe na thread principal
   const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
   await ctx.close();
-  // Guarda o PCM aqui em vez de transferir: são 144 MB numa reunião de 38 min, e é o
-  // que permite reenviar para um worker recriado depois de uma falha.
-  pcmRef = new Float32Array(buf.getChannelData(0));
-  audioDur = pcmRef.length / SR; audioName = name; sourceBlob = blob;
-  worker.postMessage({ t: 'audio', pcm: pcmRef, blob, name });
+  // Transfere o PCM em vez de clonar: numa reunião de 38 min são 144 MB, e manter uma
+  // cópia aqui só para poder reenviar depois de uma falha custava esse tanto o tempo
+  // todo. Para recuperar, o worker recriado recebe o áudio de uma nova decodificação
+  // a partir do blob original, que é pequeno.
+  const pcm = new Float32Array(buf.getChannelData(0));
+  audioDur = pcm.length / SR; audioName = name; sourceBlob = blob;
+  worker.postMessage({ t: 'audio', pcm, blob, name }, [pcm.buffer]);
   $('to4').disabled = false;
   $('fileinfo').innerHTML = `<b>${esc(name)}</b> · ${fmtDur(audioDur)} de áudio · ${MB(blob.size)}`;
 }
@@ -1357,6 +1390,11 @@ $('run').onclick = () => {
   $('run').disabled = true; $('log').textContent = ''; $('live').textContent = ''; $('out').hidden = true;
   $('livehint').hidden = c.engine !== 'local';
   limparProgresso();
+  const m = performance.memory;
+  log(`Início: ${c.engine === 'local' ? c.model.split('/')[1] + ' em ' + c.device + ', decoder ' + c.dec : c.engine}` +
+      `, áudio de ${fmtDur(audioDur)}` +
+      (m ? `. Aba usando ${(m.usedJSHeapSize / 1048576).toFixed(0)} MB de ${(m.jsHeapSizeLimit / 1048576).toFixed(0)} MB` : '') +
+      (memWorker ? `. Worker no início: ${memWorker}` : '') + '.');
   worker.postMessage({ t: 'run', cfg: c });
 };
 
