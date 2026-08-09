@@ -142,9 +142,10 @@
           <option value="onnx-community/whisper-tiny_timestamped">whisper-tiny — mais rápido</option>
           <option value="onnx-community/whisper-base_timestamped">whisper-base — equilíbrio</option>
           <option value="onnx-community/whisper-small_timestamped">whisper-small — melhor em português</option>
-          <option value="onnx-community/whisper-large-v3-turbo_timestamped">large-v3-turbo — melhor qualidade, download pesado</option>
+          <option value="onnx-community/whisper-large-v3-turbo_timestamped">large-v3-turbo — NÃO FUNCIONA no navegador</option>
         </select>
-        <p class="help">Quanto maior, melhor a transcrição e mais lenta a execução. Modelo pequeno erra bastante em nome próprio, sigla e jargão. O download acontece uma vez e fica no cache do navegador: <b id="h-tam"></b></p>
+        <p class="help">Modelo pequeno erra bastante em nome próprio, sigla e jargão. <b>Prefira o small:</b> medido numa RTX 3060, ele roda a 2,1× tempo real contra 2,2× do base, ou seja, praticamente a mesma velocidade com qualidade melhor, porque o base é pequeno demais para ocupar a placa. O download acontece uma vez e fica no cache do navegador: <b id="h-tam"></b>
+        <b>O large-v3-turbo não roda aqui</b>, e isso foi medido: como todo encoder quantizado quebra em WebGPU, ele precisa do encoder fp32 de 2,4 GB, que o runtime não consegue montar dentro do limite de 4 GB do WASM de 32 bits. Ele baixa tudo e depois congela. Para essa qualidade, use o motor de API com o <code>whisper-large-v3-turbo</code> da Groq, que sai por cerca de R$ 0,14 numa reunião de 38 minutos. Localmente, o <b>small</b> é o teto prático.</p>
       </div>
 
       <div class="field" id="f-device">
@@ -975,14 +976,15 @@ const tamMB = (m, d) => TAMANHOS[m]?.[d] ?? null;
 const LSR = 'webgpu-transcribe.rates';
 let RATES = {};
 try { RATES = JSON.parse(localStorage.getItem(LSR) ?? '{}') || {}; } catch {}
-// Chutes iniciais até haver histórico. O de diarização vem de medição real; os de
-// ASR são conservadores.
+// Chutes iniciais até haver histórico, calibrados numa RTX 3060 em WebGPU. A
+// primeira versão destes números veio de medição em Node e ficou 3 a 4 vezes
+// otimista demais, porque no navegador o WASM da diarização e o WebGPU da
+// transcrição disputam a máquina.
 const RATE_PADRAO = {
-  diar: 40,
-  'asr|onnx-community/whisper-tiny_timestamped|webgpu': 12,
-  'asr|onnx-community/whisper-base_timestamped|webgpu': 8,
-  'asr|onnx-community/whisper-small_timestamped|webgpu': 4,
-  'asr|onnx-community/whisper-large-v3-turbo_timestamped|webgpu': 2,
+  diar: 4,
+  'asr|onnx-community/whisper-tiny_timestamped|webgpu': 5,
+  'asr|onnx-community/whisper-base_timestamped|webgpu': 2.2,
+  'asr|onnx-community/whisper-small_timestamped|webgpu': 2.1,
   wasm: 0.25, api: 25, whisperx: 30,
 };
 function learnRate(key, audioS, wallS) {
@@ -1051,6 +1053,12 @@ function irPara(n) {
 function podeAvancar(de) {
   if (de === 2) {
     const c = cfg();
+    // Medido: baixa os 2,7 GB e trava na criação da sessão, com 2,7 GB residentes e
+    // CPU parada. Barrar aqui poupa o download inteiro e uma aba pendurada.
+    if (c.engine === 'local' && /large-v3-turbo/.test(c.model))
+      return aviso('O large-v3-turbo não funciona no navegador: ele exige o encoder fp32 de 2,4 GB, ' +
+        'que não cabe no limite de memória do runtime, e trava depois de baixar tudo.\n\n' +
+        'Use o whisper-small aqui, ou o motor de API com o large-v3-turbo da Groq, que custa centavos.', $('model'));
     if (c.engine === 'remote') {
       if (PROVIDERS[c.provider].chave && !c.key) return aviso('Informe a API key do provedor.', $('apiKey'));
       if (c.provider === 'azure' && (!S.azure.endpoint || !S.azure.deployment)) return aviso('Preencha endpoint e deployment do Azure.', $('azEndpoint'));
@@ -1167,7 +1175,15 @@ worker.onmessage = e => {
     terminou();
   }
 };
-worker.onerror = ev => { log('Falha no worker: ' + (ev.message || ev), 'err'); terminou(); };
+worker.onerror = ev => {
+  // ErrorEvent não vira string útil: sem estes campos sai só "[object Event]"
+  const onde = ev.filename ? ` (${ev.filename}:${ev.lineno}:${ev.colno})` : '';
+  log('Falha no worker: ' + (ev.message || 'erro sem mensagem, provavelmente memória insuficiente') + onde, 'err');
+  if (!ev.message) log('Worker sem mensagem de erro costuma ser o navegador matando a thread por falta de memória. ' +
+    'O encoder fp32 do large-v3-turbo tem 2,4 GB e pode não caber. Tente o whisper-small.', 'warn');
+  terminou();
+};
+worker.onmessageerror = () => { log('Mensagem do worker não pôde ser desserializada.', 'err'); terminou(); };
 function terminou() { running = false; $('run').disabled = false; }
 
 // ---- passo 3: entrada de áudio -----------------------------------------------

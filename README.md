@@ -14,12 +14,14 @@ Todo o processamento roda num Web Worker, então a página continua respondendo 
 
 No motor Navegador os modelos são baixados uma vez do HuggingFace e ficam no cache do navegador, então depois disso funciona sem internet.
 
-| Modelo Whisper | Download em WebGPU | Download em CPU |
+| Modelo Whisper | Download em WebGPU | Velocidade medida (RTX 3060) |
 |---|---|---|
-| tiny | 114 MB | 61 MB |
-| base | 197 MB | 130 MB |
-| small | 559 MB | 486 MB |
-| large-v3-turbo | 2749 MB | 2850 MB |
+| tiny | 114 MB | — |
+| base | 197 MB | 2,2× tempo real |
+| **small** | **559 MB** | **2,1× tempo real** |
+| large-v3-turbo | — | **não funciona no navegador** |
+
+**Use o small.** Ele roda praticamente na mesma velocidade do base e erra bem menos, porque o base é pequeno demais para ocupar a placa de vídeo. O **large-v3-turbo está barrado**: como todo encoder quantizado quebra em WebGPU, ele precisaria do encoder fp32 de 2,4 GB, que o runtime não consegue montar dentro do limite de 4 GB do WASM de 32 bits — na prática baixa os 2,7 GB e trava com a memória cheia e a CPU parada. Para qualidade de large-v3, use o motor de API com o `whisper-large-v3-turbo` da Groq, que custa cerca de R$ 0,14 numa reunião de 38 minutos.
 
 Os tamanhos são grandes porque o encoder precisa rodar em fp32. Testado numa RTX 3060: toda quantização de encoder quebra a saída em WebGPU — fp16 devolve uma palavra, q4 entra em loop, int8 nem carrega. Como o encoder dos modelos maiores vem em arquivo de dados externo, que não reporta progresso, a barra pode ficar em 100% enquanto ele ainda desce, e o log avisa o tamanho esperado antes de começar.
 

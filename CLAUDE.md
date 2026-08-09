@@ -6,7 +6,7 @@ Funcionando de ponta a ponta, verificado no Chrome com WebGPU numa RTX 3060: cli
 
 Aberto, em ordem de valor:
 
-1. **Comparar small e large-v3-turbo em áudio real de reunião.** O `base` erra muito em nome próprio, sigla e jargão de pesquisa (`labidado` para Labdados, `Eranças` para heranças, `GF` para Gephi). O turbo custa 2749 MB de download e o small 559 MB, e ninguém mediu se o turbo compensa. A GPU fica em 9-27% com o `base`, então há folga de sobra.
+1. ~~Comparar small e turbo~~ — feito em 09/08/2026. O **turbo não roda no navegador**: exige encoder fp32 de 2,4 GB, baixa tudo e trava na criação da sessão, com 2,7 GB residentes e CPU parada. Está barrado na interface. O **small é o teto prático e deve ser o padrão de uso**: medido na RTX 3060, 2,1× tempo real contra 2,2× do base, isto é, mesma velocidade com qualidade melhor. Para qualidade de large-v3, usar o motor de API com a Groq (~R$ 0,14 numa reunião de 38 min).
 2. **O motor WhisperX nunca foi executado.** O código segue o contrato documentado da Replicate, mas não se sabe se o navegador consegue chamar `api.replicate.com` direto ou se a CORS bloqueia. Nenhuma linha desse caminho foi testada contra o serviço.
 3. ~~Web Worker~~ — feito em 09/08/2026.
 4. **Caractere quebrado ocasional** (`er�ança`): um multibyte partido entre dois tokens no timestamp por palavra. Um caso em 4911 palavras. Sem correção limpa conhecida.
