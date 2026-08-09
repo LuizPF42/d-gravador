@@ -349,8 +349,13 @@ const log = (m, cls = '') => post({ t: 'log', m, cls });
 // distingue "não conseguiu nem carregar" de "morreu trabalhando".
 self.addEventListener('error', e =>
   log(`Erro no worker: ${e.message || '(sem mensagem)'} @ ${e.filename || '?'}:${e.lineno ?? '?'}`, 'err'));
-self.addEventListener('unhandledrejection', e =>
-  log(`Promessa rejeitada no worker: ${e.reason?.message ?? e.reason}`, 'err'));
+// Passa por friendly() em vez de despejar a mensagem crua: uma rejeição fora do
+// try/catch de run() é justamente onde chegam as falhas de GPU, e o texto interno
+// do driver não ajuda ninguém.
+self.addEventListener('unhandledrejection', e => {
+  const r = e.reason;
+  log(`Promessa rejeitada no worker: ${r instanceof Error ? friendly(r) : (r?.message ?? r)}`, 'err');
+});
 const memoria = () => {
   const m = self.performance?.memory;
   return m ? `${(m.usedJSHeapSize / 1048576).toFixed(0)}MB usados de ${(m.jsHeapSizeLimit / 1048576).toFixed(0)}MB` : null;
@@ -857,13 +862,25 @@ function preencherTempos(words) {
     for (let k = i; k < j; k++) { ws[k].s = ini + passo * (k - i); ws[k].e = ws[k].s + passo; semTempo++; }
     i = j - 1;
   }
-  return { ws, semTempo };
+  // Timestamp presente mas FORA DE ORDEM faz tanto estrago quanto timestamp ausente,
+  // e escapava daqui porque a checagem acima só olha null. Medido no whisper-base:
+  // uma palavra em 50,0s seguida de outra em 40,0s fez os turnos saírem com a linha
+  // do tempo andando para trás, o que corrompe toda exportação. A ordem é forçada
+  // aqui, sem descartar palavra nenhuma.
+  let foraDeOrdem = 0;
+  for (let k = 1; k < ws.length; k++) {
+    if (ws[k].s < ws[k - 1].s) { ws[k].s = ws[k - 1].s; foraDeOrdem++; }
+    if (ws[k].e != null && ws[k].e < ws[k].s) ws[k].e = ws[k].s;
+  }
+  return { ws, semTempo, foraDeOrdem };
 }
 
 function buildTurns(words, segments) {
-  const { ws, semTempo } = preencherTempos(words);
+  const { ws, semTempo, foraDeOrdem } = preencherTempos(words);
   if (semTempo) log(`${semTempo} palavras vieram sem marcação de tempo do modelo e foram posicionadas por ` +
     'interpolação. Se forem muitas, os tempos dessas partes são aproximados.', 'warn');
+  if (foraDeOrdem) log(`${foraDeOrdem} palavras vieram com o tempo fora de ordem e foram realinhadas. ` +
+    'É sinal de que o modelo se perdeu nessas janelas: confira o texto dessa região com atenção.', 'warn');
   const turns = [];
   for (const w of ws) {
     const s = w.s, e = w.e;
@@ -877,7 +894,7 @@ function buildTurns(words, segments) {
     const last = turns.at(-1);
     const gap = last ? s - last.end : 0, len = last ? s - last.start : 0;
     if (last && last.speaker === spk && gap < 1.2 && len < 45 && !(len > 25 && gap > 0.4)) {
-      last.text += w.text; last.end = e ?? s;
+      last.text += w.text; last.end = Math.max(last.end, e ?? s);
     } else turns.push({ speaker: spk, start: s, end: e ?? s, text: w.text.trimStart() });
   }
   return turns;
@@ -893,6 +910,13 @@ function friendly(e) {
   }
   if (e.name === 'TypeError' && /fetch|network/i.test(e.message ?? ''))
     return 'Falha de rede ou CORS. Se o motor for WhisperX, a Replicate pode não aceitar chamada direta de navegador: aponte a URL base para um proxy seu. Servidor local precisa estar no ar e responder CORS.';
+  // Perda de dispositivo WebGPU chega como texto interno do Dawn ("A valid external
+  // Instance reference no longer exists"), que não diz nada a ninguém. É a mesma
+  // armadilha do ErrorEvent vazio: falha real com mensagem sem significado.
+  if (/GPUBuffer|GPUDevice|GPUAdapter|external Instance|device (was )?lost|WebGPU/i.test(e.message ?? ''))
+    return 'A GPU perdeu o contexto no meio da execução. Costuma ser falta de memória de vídeo ou outra aba ' +
+           'usando WebGPU ao mesmo tempo: feche as outras abas, escolha um modelo menor, ou troque o ' +
+           `dispositivo para WASM no passo de configurações. (${e.message})`;
   if (/out of memory|allocation|Aborted/i.test(e.message ?? ''))
     return `Memória insuficiente no navegador. Tente um modelo menor ou um áudio mais curto. (${e.message})`;
   return e.stack || e.message;
@@ -936,14 +960,33 @@ async function run(c) {
       if (c.diar) log('O provedor não devolveu timestamps, então a diarização não pôde ser aplicada. Use whisper-1, Groq ou um servidor com verbose_json.', 'warn');
     }
 
-    // Quanto do áudio ficou sem texto. Passou despercebido que o medium perdia 22%
-    // de uma reunião de 38 min, então isso agora é dito em voz alta.
+    // Cobertura em PALAVRAS, não em tempo. Somar a duração dos turnos subestimava a
+    // perda em cerca de 3×, porque preencherTempos estica os turnos por cima dos
+    // buracos e o tempo "coberto" continua parecendo cheio: medido no mesmo áudio de
+    // 2 min, o tempo dizia 87% quando 20% das palavras tinham sumido, e 83% quando
+    // eram 35%. Comparar out.text com out.chunks ainda responde ONDE elas somem, que
+    // era a dúvida em aberto: se este número cai, elas não chegaram nos chunks e
+    // nenhuma interpolação as traz de volta.
+    // Duas checagens, porque há duas formas independentes de perder conteúdo.
+    // (1) PALAVRAS: o modelo transcreveu texto que não chegou aos turnos. Comparar
+    // out.text com out.chunks é o que responde ONDE elas somem: se este número cai,
+    // não vieram nos chunks e nenhuma interpolação as traz de volta.
+    // (2) TEMPO: trechos sem turno nenhum, que pega o caso em que o modelo não
+    // produziu nada ali e a checagem de palavras não enxerga.
+    const contarP = s => (String(s ?? '').match(/\S+/g) ?? []).length;
+    const nTexto = contarP(res.text), nChunks = res.words?.length ?? 0;
+    const cobPalavras = nTexto > 0 && nChunks > 0 ? Math.min(1, nChunks / nTexto) : 1;
+    if (cobPalavras < 0.95)
+      log(`O modelo transcreveu ${nTexto} palavras, mas só ${nChunks} vieram com marcação de tempo: ` +
+          `${nTexto - nChunks} não entraram nos turnos. Isso é texto perdido, não silêncio.`, 'warn');
+
     const coberto = turns.reduce((a, t) => a + Math.max(0, t.end - t.start), 0);
-    const cobertura = duration > 0 ? coberto / duration : 1;
-    if (cobertura < 0.9)
-      log(`Cobertura de ${(cobertura * 100).toFixed(0)}%: ${fmtDur(duration - coberto)} do áudio ficaram sem texto. ` +
-          'Pode ser silêncio, mas com esse tamanho costuma ser o modelo falhando em partes do áudio. ' +
-          'Compare com outro modelo antes de confiar.', 'warn');
+    const cobTempo = duration > 0 ? Math.min(1, coberto / duration) : 1;
+    const cobertura = Math.min(cobPalavras, cobTempo);
+    if (cobTempo < 0.9)
+      log(`Cobertura de tempo de ${(cobTempo * 100).toFixed(0)}%: ${fmtDur(duration - coberto)} do áudio ficaram ` +
+          'sem turno nenhum. Pode ser silêncio, mas esta medida subestima a perda real em cerca de 3×, porque os ' +
+          'turnos se esticam por cima dos buracos. Trate como piso e compare com outro modelo antes de confiar.', 'warn');
 
     const l = loopScore(texto);
     if (l && l.r >= LOOP_MIN)
