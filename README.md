@@ -33,13 +33,15 @@ Os tamanhos são grandes porque o encoder precisa rodar em fp32. Testado numa RT
 
 ## Como usar
 
-Sirva a pasta por um servidor local, porque `file://` quebra o cache de modelos e o microfone:
+**Não abra o `index.html` clicando duas vezes.** Em `file://` o navegador dá à página uma origem opaca, e nesse modo o Web Worker que faz todo o processamento não consegue nem carregar — ele morre com um erro vazio. O cache de modelos e o microfone também não funcionam. A própria página detecta isso e avisa.
+
+Sirva a pasta por um servidor local. O repositório traz um que só precisa do Node:
 
 ```bash
-python -m http.server 8080
+node servir.mjs
 ```
 
-Abra `http://localhost:8080` e siga os passos. Entrada por arquivo, arrastar e soltar, microfone ou URL direta. Saída em turnos por locutor na tela, com exportação em TXT, SRT, VTT e JSON. Clicar no nome do locutor renomeia.
+Abra `http://localhost:8099` e siga os passos. Entrada por arquivo, arrastar e soltar, microfone ou URL direta. Saída em turnos por locutor na tela, com exportação em TXT, SRT, VTT e JSON. Clicar no nome do locutor renomeia.
 
 ## Diarização
 

@@ -20,6 +20,8 @@ Aplicação de **arquivo único** (`index.html`): HTML + CSS + dois scripts inli
 
 ## Arquitetura
 
+> **Só funciona servido por HTTP.** Em `file://` a origem é opaca e o module worker por Blob não carrega: morre com `ErrorEvent` vazio, indistinguível de morte por falta de memória. Use `node servir.mjs`. A página detecta `file:` e mostra as instruções em vez de tentar.
+
 **Duas threads.** O `index.html` tem dois scripts: um `<script id="wsrc" type="text/plain">` com todo o trabalho pesado, e um `<script type="module">` só com interface. O primeiro vira um Worker por Blob (`URL.createObjectURL`), o que preserva a propriedade de arquivo único — o worker importa a biblioteca do CDN por URL absoluta, o que funciona mesmo com o script vindo de `blob:`.
 
 A thread principal só decodifica o áudio (Web Audio não existe em worker), transfere o PCM sem cópia e desenha. Medido com ping-pong de `MessagePort` durante uma execução completa: 11,2 milhões de amostras, pior bloqueio de **20 ms**, nenhum acima de 50 ms.
@@ -112,7 +114,7 @@ A Replicate pode não aceitar chamada direta de navegador (CORS). O código segu
 
 ## Teste manual mínimo
 
-Servir com `python -m http.server`. Checklist:
+Servir com `node servir.mjs` (o repositório traz esse servidor mínimo). **Nunca testar em `file://`**: a origem opaca impede o module worker por Blob de carregar, e ele morre com ErrorEvent vazio, idêntico a morte por memória. Foi o que confundiu um dia inteiro de diagnóstico. A página detecta e avisa. Checklist:
 
 1. Os 5 passos avançam e voltam, e a validação barra a passagem quando falta chave, endpoint ou áudio.
 2. Motor local em WebGPU e em WASM; trocar de modelo recarrega, repetir não.

@@ -89,6 +89,20 @@
   <h1>Transcrição e Diarização de Áudio</h1>
   <p class="sub">Transcrição com Whisper e diarização (quem disse o quê) com pyannote.</p>
 
+  <div class="card" id="avisoFile" hidden style="border-color:var(--err)">
+    <h2 style="color:var(--err)">Esta página precisa ser servida por um servidor</h2>
+    <p class="desc">Você abriu o arquivo direto do disco (<code>file://</code>), e assim o navegador dá à página uma
+    origem opaca. Nesse modo o Web Worker que faz todo o processamento não consegue nem carregar, e morre com um erro
+    vazio. O cache de modelos e o microfone também não funcionam.</p>
+    <p class="desc">Abra um terminal na pasta do <code>index.html</code> e rode um destes, depois acesse
+    <b>http://localhost:8099</b>:</p>
+    <pre style="background:var(--bg);padding:12px;border-radius:8px;overflow-x:auto;font-size:13px"><code>node servir.mjs
+npx --yes serve -l 8099 .
+python -m http.server 8099</code></pre>
+    <p class="help">O <code>servir.mjs</code> vem junto no repositório e só precisa do Node. Os outros dois servem
+    igual, se você já tiver npx ou Python.</p>
+  </div>
+
   <div class="steps" id="steps"></div>
 
   <!-- 1 ─ MODELO ---------------------------------------------------------- -->
@@ -1453,8 +1467,15 @@ $('json').onclick = () => dl(baseName() + '.json', JSON.stringify({
 // ---- init ---------------------------------------------------------------------
 $('c-remote').textContent = `~US$ ${PRECO['openai|whisper-1']}/min (OpenAI) a US$ ${PRECO['groq|whisper-large-v3-turbo']}/min (Groq)`;
 $('c-wx').textContent = `~US$ ${PRECO['whisperx|*']}/min`;
-criarWorker();
-marcarEngine(); syncCfg(); irPara(1);
+// Em file:// a origem é opaca e um module worker por Blob não carrega: ele morre com
+// ErrorEvent vazio, que é indistinguível de morte por memória. Avisa antes de tentar.
+if (location.protocol === 'file:') {
+  $('avisoFile').hidden = false;
+  document.querySelectorAll('.steps, section[data-step]').forEach(el => el.hidden = true);
+} else {
+  criarWorker();
+  marcarEngine(); syncCfg(); irPara(1);
+}
 </script>
 </body>
 </html>
