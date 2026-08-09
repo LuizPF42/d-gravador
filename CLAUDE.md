@@ -7,7 +7,7 @@ Funcionando de ponta a ponta, verificado no Chrome com WebGPU numa RTX 3060: cli
 Aberto, em ordem de valor:
 
 1. ~~Comparar small e turbo~~ — feito em 09/08/2026. O **turbo travou** no teste: exige encoder fp32 de 2,4 GB, baixa tudo e congela na criação da sessão, com 2,7 GB residentes e CPU parada em 5s por mais de dois minutos. Continua na lista, com aviso, porque o limite é entre 1,6 GB (medium, que carrega) e 2,7 GB, e vale a pessoa tentar na própria máquina. O **small é o teto prático e deve ser o padrão de uso**: medido na RTX 3060, 2,1× tempo real contra 2,2× do base, isto é, mesma velocidade com qualidade melhor. Para qualidade de large-v3, usar o motor de API com a Groq (~R$ 0,14 numa reunião de 38 min).
-2. ~~medium com timestamps errados~~ — confirmado e mitigado em 09/08/2026. O medium devolve timestamp degenerado em algumas janelas e o `buildTurns` **descartava** essas palavras: numa reunião de 38 min isso apagou 322s, 22% do áudio, em 15 lacunas, com frases cortadas no meio da palavra e turnos de duração zero em múltiplos de 20s, que é o passo da janela. Agora `preencherTempos()` interpola em vez de descartar, e a cobertura é medida e avisada abaixo de 90%. **Falta verificar** se a interpolação recupera o texto ou se as palavras nem chegam em `out.chunks`: comparar contagem de palavras de `out.text` com a dos turnos numa execução do medium.
+2. ~~medium com timestamps errados~~ — confirmado, mitigado e **medido contra gabarito** em 09/08/2026. O medium devolve timestamp degenerado em algumas janelas e o `buildTurns` **descartava** essas palavras: numa reunião de 38 min isso apagou 322s, 22% do áudio, em 15 lacunas, com frases cortadas no meio da palavra e turnos de duração zero em múltiplos de 20s, que é o passo da janela. Agora `preencherTempos()` interpola em vez de descartar. **A dúvida que estava aberta foi respondida: a interpolação NÃO recupera o texto.** Num clipe de 2 min com verdade conhecida o medium entregou 190 das 293 palavras, 65%, com um bloco contíguo de **55 palavras** desaparecido — os tempos foram preenchidos e a linha do tempo ficou contínua e plausível, mas as palavras não voltaram porque nunca chegaram em `out.chunks`. Isso agora é medido sozinho a cada execução, ver cobertura em duas checagens. **Consequência prática: o medium não deve ser usado**, e cabe um aviso duro no seletor ou a remoção dele da lista.
 
 3. **O motor WhisperX nunca foi executado.** O código segue o contrato documentado da Replicate, mas não se sabe se o navegador consegue chamar `api.replicate.com` direto ou se a CORS bloqueia. Nenhuma linha desse caminho foi testada contra o serviço.
 4. ~~Web Worker~~ — feito em 09/08/2026.
@@ -79,6 +79,27 @@ Por isso `enc = 'fp32'` sempre. O custo é o tamanho: o encoder fp32 dos modelos
 
 Na CPU o decoder é `int8`, porque `q8` aponta para `_quantized.onnx`, que falha ao carregar nesses repositórios.
 
+## Qualidade medida contra gabarito (09/08/2026)
+
+Até aqui a qualidade era impressão. Agora tem número, porque foi gerado um áudio sintético **com verdade exata conhecida**: 2 min 2 s, 16 kHz mono, 16 turnos alternando dois locutores, 308 palavras a ~141 palavras por minuto, com números por extenso, siglas (CNPq, IBGE), nomes próprios e vocabulário de metodologia plantados de propósito.
+
+Como refazer: sintetizar cada turno com a voz `Microsoft Maria Desktop` (pt-BR, a única em português na máquina) via `System.Speech.Synthesis` com `Rate = 3`; criar o segundo locutor deslocando tom e formantes com `ffmpeg -af "asetrate=22050*0.86,aresample=22050,atempo=1.16279"`; cortar silêncio das pontas e concatenar com pausas fixas de 0,40 s. Frequência fundamental medida por autocorrelação: locutor A a 176 Hz, B a 153 Hz.
+
+| execução | erro de palavra | volume entregue | velocidade | locutor | palavras perdidas |
+|---|---|---|---|---|---|
+| **whisper-small, RTX 3060** | **2,05%** | 101% | 1,4× | **16/16** | **0** |
+| whisper-base, laptop Iris Xe | 26,62% | 80% | 1,2× | 16/16 | 61 |
+| whisper-medium, RTX 3060 | 36,18% | 65% | 0,9× | 12/13 | 104 |
+| Parakeet TDT v3 (fluidaudio) | 6,48% | — | 21–70× | não rodou | 8 |
+
+Três leituras que mudam decisão:
+
+- **O small é o padrão certo, e por margem enorme.** 2,05% de erro com zero omissão. Os únicos erros foram `recusa`→"recosa", `sugeri`→"sugiri" e `dois mil e vinte e dois`→"2020 e 2".
+- **A diarização é a parte mais robusta do projeto.** 16 de 16 turnos com o locutor correto **nas duas máquinas**, incluindo o laptop com gráficos integrados onde o transcritor falhava ao redor dela, e com várias fronteiras dentro de 0,1 s do real. E isso num caso mais difícil que a realidade, já que as duas vozes são a mesma síntese diferindo só em altura e formantes.
+- **Erro invisível é pior que erro visível.** O small errou `recosa`, que qualquer leitor pega. O medium e o Parakeet apagaram blocos inteiros deixando a frase gramaticalmente perfeita — perda que ninguém detecta sem gabarito. Para transcrição de entrevista, o tipo do erro pesa mais que a taxa.
+
+**Limites deste áudio.** Voz sintética é limpa: sem ruído, sem sobreposição, sem hesitação, sem variação de microfone. Ele mede se a ferramenta funciona e se o português presta, e **não prediz desempenho em gravação real**, que será pior para todos. Sinal de alerta: `sugeri`→"sugiri" apareceu idêntico no small e no Parakeet, e quando dois sistemas independentes erram igual o suspeito é o áudio, não os modelos.
+
 ## Loop de repetição do Whisper
 
 Três coisas separadas, todas medidas:
@@ -96,12 +117,26 @@ Não foi possível testar WebGPU fora do navegador, então não se sabe se `q4` 
 - **Encoder fp32, decoder q4 (WebGPU) / q8 (WASM)** — estabilidade numérica no encoder, memória e velocidade no decoder.
 - **Barra de download agrega todos os arquivos em voo** num `Map` (`onProgress`), senão cada arquivo sobrescreve o anterior e a barra pula de 90% para 0%.
 - **Progresso da transcrição local** ancorado em `on_finalize`. O avanço real da janela é `chunk − 2×stride` = 20s, porque o stride escalar vale dos dois lados. Com `return_timestamps:'word'` o modelo não emite tokens de timestamp, então `on_chunk_start` nunca dispara.
+- **Timestamp fora de ordem é tão danoso quanto ausente**, e escapava porque `preencherTempos()` só olhava `null`. O whisper-base devolveu uma palavra em 50,0s seguida de outra em 40,0s, e os turnos saíram com a linha do tempo **andando para trás**, o que corrompe toda exportação. Por isso existe a passada de monotonicidade no fim de `preencherTempos()` e o `Math.max` no `last.end` de `buildTurns()`. Não remova achando redundante: o realinhamento também é avisado, porque tempo embaralhado é sintoma de o modelo ter se perdido naquela janela, e o texto de lá merece desconfiança.
+- **Cobertura são duas checagens, porque há duas formas de perder conteúdo.** Palavras: compara `out.text` com `out.chunks` e pega o texto que o modelo produziu mas não chegou aos turnos. Tempo: pega o trecho onde o modelo não produziu nada, que a contagem de palavras não enxerga. A medida de tempo sozinha **subestima a perda em cerca de 3×**, porque os turnos interpolados se esticam por cima dos buracos: medido no mesmo áudio, o tempo dizia 87% quando 20% das palavras tinham sumido, e 83% quando eram 35%. Por isso a mensagem do tempo diz explicitamente que é piso, não medida.
+- **Perda de dispositivo WebGPU** chega como texto interno do Dawn (`A valid external Instance reference no longer exists`), que não diz nada a ninguém — é a mesma armadilha do `ErrorEvent` vazio. `friendly()` traduz, e o `unhandledrejection` do worker passa por ele em vez de despejar a mensagem crua.
 - **Remoto**: arquivo original vai direto se ≤ 24 MB, senão o PCM é fatiado em WAV de ~600s cortado no ponto mais silencioso (`quietestNear`), com a codificação adiada até o envio.
 - **Fallbacks do remoto em cascata**: 400 → repete sem `verbose_json`; arquivo recusado (400/413/415/422) → replaneja como WAV **e re-deriva `wantWords`**, porque a OpenAI usa 400 tanto para formato de arquivo quanto para `response_format`.
 - **Azure**: default `2025-01-01-preview`, com migração de versões GA datadas gravadas no `localStorage`, que não devolvem `words`.
 - **Estimativa**: vazão real por configuração aprendida em `localStorage` (`webgpu-transcribe.rates`), com chutes iniciais em `RATE_PADRAO` (o de diarização vem de medição). A medição exclui download e compilação de modelo.
 - **Concorrência**: flag `running` guarda `decode`, `loadUrl` e o botão de execução; iniciar com gravação em curso é recusado.
 - `log()` faz `append` de nó, nunca `innerHTML +=`, porque `#log` é live region.
+
+## Parakeet como motor rápido: o que já foi investigado (09/08/2026)
+
+Levantamento de um dia, para não ser refeito. O candidato é o **Parakeet TDT 0.6B v3** da NVIDIA (CC-BY-4.0, 25 idiomas incluindo português), que é transdutor com predição de duração: ele marca o texto enquanto escuta e **pula pedaços de áudio**, e é daí que vem a velocidade. Medido a 6,48% de erro contra 2,05% do small, com 21× a 70× tempo real.
+
+- **Os dois apagões.** As 8 palavras que o Parakeet perdeu sumiram em **duas lacunas de exatamente 2,440 s**, idênticas ao milissegundo, enquanto todas as outras 24 lacunas do SRT ficam entre 0,000 e 0,240 s. É assinatura de bug, não de qualidade: sem eles o erro cai para **3,75%**. A hipótese é o próprio mecanismo de pulo passando por cima de fala real.
+- **O transformers.js NÃO resolve isso, e não vai resolver empacotando modelo.** A partir da 4.2.0 ele tem Parakeet, mas só a classe `ParakeetForCTC` — conferido no bundle publicado, `ParakeetForTDT`, `TDT`, `RNNT` e `Transducer` aparecem **zero vezes**. Falta a arquitetura, não o artefato. E o Parakeet-CTC que ele suporta é **só inglês**; não existe CTC multilíngue. Esperar o `onnx-community` publicar a v3 em ONNX não desbloqueia nada.
+- **O único TDT no navegador é o `FluidInference/fluidaudio-web`**, que escreveu o laço do transdutor em Rust/WASM com kernels WGSL à mão. Esse é o ativo escasso deles, não a velocidade. Versão 0.1.0, uma semana de vida, uma estrela — trate como protótipo.
+- **O README deles mente sobre exigir empacotador.** O pacote publicado no npm é pré-compilado, com mapa de exportações por subcaminho, e o worker pool está dentro de um `try` que cai para decodificação em thread com um `console.warn`. Ou seja, deve carregar por CDN como a biblioteca do HuggingFace já carrega, inclusive em `file://`. **Não testado nessa configuração.**
+- **O caminho sem escrever código** é o servidor `groxaxo/parakeet-tdt-0.6b-v3-fastapi-openai` (MIT, 212 estrelas), que expõe `POST /v1/audio/transcriptions` com `verbose_json` e lista `words` — exatamente o que o motor `remote` já fala e o que o `buildTurns` precisa. Aponte a URL base para `http://localhost:5092/v1` sem chave. **Duas armadilhas**: o serviço de CPU está atrás de `profiles: ["cpu"]` no compose, e o servidor **não tem CORS** (o `main.py` só importa `FastAPI`), então precisa de `CORSMiddleware` com `allow_origins=["*"]` antes do build. Isso é bancada de teste, não caminho de distribuição: nenhum pesquisador instala Docker.
+- **Sortformer (diarização do fluidaudio) não compensa.** É CC-BY-NC-4.0, contra o Apache-2.0 do wespeaker atual, então **pioraria** o licenciamento. Tem teto de 4 locutores. O próprio código diz que o caminho de áudio longo é "a follow-up", enquanto os arquivos reais têm 38 min. E no teste ele marcou todos os segmentos visíveis como `spk0` embora reportasse "2 speakers" no resumo — não conclusivo, porque a lista completa nunca foi obtida.
 
 ## Não verificado
 
@@ -124,6 +159,7 @@ Servir com `py -m http.server 8099` (o `python` na máquina dele é o atalho vaz
 5. Áudio longo (30 min ou mais): a aba não trava e a barra progride nas duas etapas.
 6. Máquina sem WebGPU: aviso no passo 2 e opção desabilitada.
 7. Durante uma execução, arrastar arquivo, Enter no campo de URL e gravar não interferem.
+8. **Regressão de qualidade**: rodar o clipe sintético de 2 min (receita em "Qualidade medida contra gabarito") e conferir contra os números da tabela. O small deve dar ~2% de erro, cobertura de palavras em 100%, 16 turnos e nenhum aviso. Qualquer aviso de cobertura ou de tempo fora de ordem ali é regressão.
 
 Para medir a diarização fora do navegador, extraia o PCM com `ffmpeg -i entrada -ac 1 -ar 16000 -f f32le pcm.raw` e rode a função `agrupar()` contra ela em Node com o mesmo janelamento.
 
