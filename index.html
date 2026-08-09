@@ -303,7 +303,14 @@ node servir.mjs</code></pre>
           <button class="ghost" id="json">JSON</button>
         </div>
       </div>
+      <div id="ficha" class="kv" style="margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--bd)"></div>
       <div id="turns"></div>
+    </div>
+    <div class="card" id="hist" hidden>
+      <h2>Execuções anteriores</h2>
+      <div id="histTab"></div>
+      <p class="help">Guardado só neste navegador, para comparar modelos no mesmo áudio.
+        <button class="link" id="limparHist">Limpar histórico</button></p>
     </div>
     <div class="nav"><button class="ghost" data-go="4">‹ Anterior</button><span></span></div>
   </section>
@@ -832,11 +839,34 @@ function dropLoops(words) {
 }
 
 // ---- palavras + locutores → turnos -------------------------------------------
+// Palavra sem timestamp NÃO pode ser descartada. O whisper-medium devolve timestamp
+// degenerado em algumas janelas, e o descarte silencioso apagou 22% do áudio de uma
+// reunião de 38 min: 322s em 15 lacunas, com frases cortadas no meio da palavra.
+// Aqui os buracos são preenchidos por interpolação entre os vizinhos conhecidos.
+function preencherTempos(words) {
+  const ws = words.map(w => ({ text: w.text, s: w.timestamp?.[0] ?? null, e: w.timestamp?.[1] ?? null }));
+  let semTempo = 0;
+  for (let i = 0; i < ws.length; i++) {
+    if (ws[i].s != null) continue;
+    let j = i; while (j < ws.length && ws[j].s == null) j++;         // corrida de buracos [i, j)
+    const antes = i > 0 ? (ws[i - 1].e ?? ws[i - 1].s) : null;
+    const depois = j < ws.length ? ws[j].s : null;
+    const ini = antes ?? depois ?? 0;
+    const fim = depois ?? (antes != null ? antes + (j - i) * 0.3 : 0);
+    const passo = (fim - ini) / (j - i || 1);
+    for (let k = i; k < j; k++) { ws[k].s = ini + passo * (k - i); ws[k].e = ws[k].s + passo; semTempo++; }
+    i = j - 1;
+  }
+  return { ws, semTempo };
+}
+
 function buildTurns(words, segments) {
+  const { ws, semTempo } = preencherTempos(words);
+  if (semTempo) log(`${semTempo} palavras vieram sem marcação de tempo do modelo e foram posicionadas por ` +
+    'interpolação. Se forem muitas, os tempos dessas partes são aproximados.', 'warn');
   const turns = [];
-  for (const w of words) {
-    const [s, e] = w.timestamp;
-    if (s == null) continue;
+  for (const w of ws) {
+    const s = w.s, e = w.e;
     const mid = e == null ? s : (s + e) / 2;
     let spk = null;
     if (segments?.length) {
@@ -906,6 +936,15 @@ async function run(c) {
       if (c.diar) log('O provedor não devolveu timestamps, então a diarização não pôde ser aplicada. Use whisper-1, Groq ou um servidor com verbose_json.', 'warn');
     }
 
+    // Quanto do áudio ficou sem texto. Passou despercebido que o medium perdia 22%
+    // de uma reunião de 38 min, então isso agora é dito em voz alta.
+    const coberto = turns.reduce((a, t) => a + Math.max(0, t.end - t.start), 0);
+    const cobertura = duration > 0 ? coberto / duration : 1;
+    if (cobertura < 0.9)
+      log(`Cobertura de ${(cobertura * 100).toFixed(0)}%: ${fmtDur(duration - coberto)} do áudio ficaram sem texto. ` +
+          'Pode ser silêncio, mas com esse tamanho costuma ser o modelo falhando em partes do áudio. ' +
+          'Compare com outro modelo antes de confiar.', 'warn');
+
     const l = loopScore(texto);
     if (l && l.r >= LOOP_MIN)
       log(`Atenção: a transcrição repetiu "${l.expr}" ${l.r} vezes seguidas, o que indica loop do modelo.` +
@@ -913,7 +952,7 @@ async function run(c) {
             ? ' Em configurações avançadas, troque a precisão do decoder para fp32, ou use um modelo maior.'
             : ' Tente outro modelo no provedor.'), 'warn');
 
-    post({ t: 'ok', turns, texto, duration, secs: (performance.now() - t0) / 1000, tDiar, tAsr });
+    post({ t: 'ok', turns, texto, duration, secs: (performance.now() - t0) / 1000, tDiar, tAsr, cobertura });
   } catch (e) {
     post({ t: 'erro', m: friendly(e) });
   }
@@ -1292,7 +1331,8 @@ const aoReceber = e => {
     const c = cfg();
     if (d.tDiar) learnRate('diar', d.duration, d.tDiar);
     if (d.tAsr) learnRate(rateKey('asr', c), d.duration, d.tAsr);
-    names = {}; lastTurns = d.turns; lastSecs = d.secs;
+    names = {}; lastTurns = d.turns; lastSecs = d.secs; lastCobertura = d.cobertura ?? 1;
+    registrarExecucao(c, d);
     result = {
       file: audioName, engine: c.engine, ...(c.engine === 'remote' ? { provider: c.provider } : {}),
       model: c.engine === 'local' ? c.model : c.engine === 'whisperx' ? 'victor-upmeet/whisperx' : c.rmodel,
@@ -1330,6 +1370,7 @@ async function decode(blob, name) {
   enviarAoCompute({ t: 'audio', pcm, blob, name }, [pcm.buffer]);
   $('to4').disabled = false;
   $('fileinfo').innerHTML = `<b>${esc(name)}</b> · ${fmtDur(audioDur)} de áudio · ${MB(blob.size)}`;
+  renderHist();                                    // já mostra execuções anteriores deste arquivo
 }
 $('file').onchange = e => e.target.files[0] && decode(e.target.files[0], e.target.files[0].name).catch(decodeFail);
 const drop = $('drop');
@@ -1464,14 +1505,64 @@ $('run').onclick = () => {
   enviarAoCompute({ t: 'run', cfg: c });
 };
 
+// ---- histórico de execuções ------------------------------------------------------
+// Sem isto não dá para comparar modelos: a pessoa roda o medium, acha lento, e não
+// tem contra o que comparar. Guarda o essencial de cada execução por arquivo.
+const LSH = 'webgpu-transcribe.historico';
+let HIST = [];
+try { HIST = JSON.parse(localStorage.getItem(LSH) ?? '[]') || []; } catch {}
+let lastCobertura = 1;
+
+const nomeCurto = c => c.engine === 'local' ? c.model.split('/')[1].replace('_timestamped', '') + ' · ' + c.device
+  : c.engine === 'whisperx' ? 'WhisperX' : c.provider + ' · ' + c.rmodel;
+
+function registrarExecucao(c, d) {
+  const palavras = d.turns.reduce((a, t) => a + (t.text.trim() ? t.text.trim().split(/\s+/).length : 0), 0);
+  HIST.unshift({
+    quando: Date.now(), arquivo: audioName, dur: d.duration, modelo: nomeCurto(c),
+    secs: d.secs, palavras, turnos: d.turns.length,
+    locutores: new Set(d.turns.map(t => t.speaker).filter(s => s != null)).size,
+    cobertura: d.cobertura ?? 1,
+  });
+  HIST = HIST.slice(0, 20);
+  localStorage.setItem(LSH, JSON.stringify(HIST));
+  renderHist();
+}
+function renderHist() {
+  const rel = HIST.filter(h => h.arquivo === audioName);
+  $('hist').hidden = rel.length < 2;
+  if (rel.length < 2) return;
+  $('histTab').innerHTML = `<table style="width:100%;font-size:13px;border-collapse:collapse">
+    <tr style="color:var(--mut);text-align:left">
+      <th style="padding:4px 10px 4px 0">Modelo</th><th style="padding:4px 10px 4px 0">Levou</th>
+      <th style="padding:4px 10px 4px 0">Velocidade</th><th style="padding:4px 10px 4px 0">Palavras</th>
+      <th style="padding:4px 10px 4px 0">Locutores</th><th>Cobertura</th></tr>
+    ${rel.map(h => `<tr style="border-top:1px solid var(--bd)">
+      <td style="padding:5px 10px 5px 0">${esc(h.modelo)}</td>
+      <td style="padding:5px 10px 5px 0"><b>${fmtDur(h.secs)}</b></td>
+      <td style="padding:5px 10px 5px 0">${(h.dur / h.secs).toFixed(1)}×</td>
+      <td style="padding:5px 10px 5px 0">${h.palavras}</td>
+      <td style="padding:5px 10px 5px 0">${h.locutores || '—'}</td>
+      <td style="color:${h.cobertura < 0.9 ? 'var(--warn)' : 'inherit'}">${(h.cobertura * 100).toFixed(0)}%</td>
+    </tr>`).join('')}</table>`;
+}
+$('limparHist').onclick = () => { HIST = []; localStorage.removeItem(LSH); $('hist').hidden = true; };
+
 // ---- resultado ------------------------------------------------------------------
 const disp = s => s == null ? '—' : (names[s] ?? String(s).replace(/^SPEAKER[_ ]?/, 'Locutor '));
 
 function render() {
   const turns = lastTurns;
   const spks = [...new Set(turns.map(t => t.speaker).filter(s => s != null))];
+  const palavras = turns.reduce((a, t) => a + (t.text.trim() ? t.text.trim().split(/\s+/).length : 0), 0);
   $('stats').textContent = `${turns.length} turno(s)` + (spks.length ? ` · ${spks.length} locutor(es)` : '') +
-    ` · ${fmtDur(lastSecs)} de processamento · ${(audioDur / lastSecs).toFixed(1)}× tempo real`;
+    ` · ${palavras} palavras`;
+  const c = cfg();
+  $('ficha').innerHTML =
+    `<b>Levou ${fmtDur(lastSecs)}</b> para ${fmtDur(audioDur)} de áudio, ${(audioDur / lastSecs).toFixed(1)}× tempo real` +
+    ` · ${esc(nomeCurto(c))}` +
+    ` · cobertura <b style="color:${lastCobertura < 0.9 ? 'var(--warn)' : 'inherit'}">${(lastCobertura * 100).toFixed(0)}%</b>` +
+    (modo !== 'worker módulo' ? ` · modo ${esc(modo)}` : '');
   $('turns').innerHTML = turns.map(t => `
     <div class="turn">
       <div>
@@ -1491,7 +1582,13 @@ $('turns').onclick = e => {
 };
 
 const baseName = () => (audioName || 'transcricao').replace(/\.[^.]+$/, '');
-const txtOut = () => lastTurns.map(t =>
+const cabecalho = () => {
+  const c = cfg();
+  return `# ${audioName} · ${fmtDur(audioDur)} de áudio\n` +
+    `# ${nomeCurto(c)} · levou ${fmtDur(lastSecs)} (${(audioDur / lastSecs).toFixed(1)}x tempo real) · ` +
+    `cobertura ${(lastCobertura * 100).toFixed(0)}%\n\n`;
+};
+const txtOut = () => cabecalho() + lastTurns.map(t =>
   `[${fmt(t.start)}]${t.speaker != null ? ' ' + disp(t.speaker) + ':' : ''} ${t.text.trim()}`).join('\n');
 function toSub(sep, vtt) {
   const cues = lastTurns.map((t, i) =>
@@ -1505,13 +1602,18 @@ function flashBtn(b, t) {                          // reentrante: guarda o rótu
   b.textContent = t;
   b.dataset.tid = setTimeout(() => { b.textContent = b.dataset.label; }, 1500);
 }
-$('copy').onclick = () => navigator.clipboard.writeText(txtOut())
+const semCabecalho = () => txtOut().split('\n\n').slice(1).join('\n\n');
+$('copy').onclick = () => navigator.clipboard.writeText(semCabecalho())
   .then(() => flashBtn($('copy'), 'Copiado!'), () => flashBtn($('copy'), 'Falhou'));
 $('txt').onclick = () => dl(baseName() + '.txt', txtOut(), 'text/plain');
 $('srt').onclick = () => dl(baseName() + '.srt', toSub(',', false), 'text/plain');
 $('vtt').onclick = () => dl(baseName() + '.vtt', toSub('.', true), 'text/vtt');
 $('json').onclick = () => dl(baseName() + '.json', JSON.stringify({
   ...result,
+  execucao: {
+    levou_s: +lastSecs.toFixed(1), vezes_tempo_real: +(audioDur / lastSecs).toFixed(2),
+    cobertura: +lastCobertura.toFixed(3), modo, quando: new Date().toISOString(),
+  },
   speakers: Object.fromEntries([...new Set(lastTurns.map(t => t.speaker).filter(s => s != null))].map(s => [s, disp(s)])),
   turns: lastTurns.map(t => ({ ...t, name: t.speaker != null ? disp(t.speaker) : null })),
 }, null, 2), 'application/json');
