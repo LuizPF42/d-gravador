@@ -142,7 +142,8 @@
           <option value="onnx-community/whisper-tiny_timestamped">whisper-tiny — mais rápido</option>
           <option value="onnx-community/whisper-base_timestamped">whisper-base — equilíbrio</option>
           <option value="onnx-community/whisper-small_timestamped">whisper-small — melhor em português</option>
-          <option value="onnx-community/whisper-large-v3-turbo_timestamped">large-v3-turbo — NÃO FUNCIONA no navegador</option>
+          <option value="onnx-community/whisper-medium_timestamped">whisper-medium — qualidade acima do small</option>
+          <option value="onnx-community/whisper-large-v3-turbo_timestamped">large-v3-turbo — travou no teste, mas dá para tentar</option>
         </select>
         <p class="help">Modelo pequeno erra bastante em nome próprio, sigla e jargão. <b>Prefira o small:</b> medido numa RTX 3060, ele roda a 2,1× tempo real contra 2,2× do base, ou seja, praticamente a mesma velocidade com qualidade melhor, porque o base é pequeno demais para ocupar a placa. O download acontece uma vez e fica no cache do navegador: <b id="h-tam"></b>
         <b>O large-v3-turbo não roda aqui</b>, e isso foi medido: como todo encoder quantizado quebra em WebGPU, ele precisa do encoder fp32 de 2,4 GB, que o runtime não consegue montar dentro do limite de 4 GB do WASM de 32 bits. Ele baixa tudo e depois congela. Para essa qualidade, use o motor de API com o <code>whisper-large-v3-turbo</code> da Groq, que sai por cerca de R$ 0,14 numa reunião de 38 minutos. Localmente, o <b>small</b> é o teto prático.</p>
@@ -968,6 +969,7 @@ const TAMANHOS = {
   'onnx-community/whisper-tiny_timestamped':           { webgpu: 114,  wasm: 61 },
   'onnx-community/whisper-base_timestamped':           { webgpu: 197,  wasm: 130 },
   'onnx-community/whisper-small_timestamped':          { webgpu: 559,  wasm: 486 },
+  'onnx-community/whisper-medium_timestamped':         { webgpu: 1620, wasm: 2916 },
   'onnx-community/whisper-large-v3-turbo_timestamped': { webgpu: 2749, wasm: 2850 },
 };
 const tamMB = (m, d) => TAMANHOS[m]?.[d] ?? null;
@@ -985,6 +987,8 @@ const RATE_PADRAO = {
   'asr|onnx-community/whisper-tiny_timestamped|webgpu': 5,
   'asr|onnx-community/whisper-base_timestamped|webgpu': 2.2,
   'asr|onnx-community/whisper-small_timestamped|webgpu': 2.1,
+  'asr|onnx-community/whisper-medium_timestamped|webgpu': 1.2,
+  'asr|onnx-community/whisper-large-v3-turbo_timestamped|webgpu': 1.0,
   wasm: 0.25, api: 25, whisperx: 30,
 };
 function learnRate(key, audioS, wallS) {
@@ -1031,7 +1035,7 @@ function cfg() {                                   // tudo que o worker precisa,
 
 // ---- navegação do wizard ----------------------------------------------------
 const TITULOS = ['Modelo', 'Configurações', 'Arquivos', 'Estimativa', 'Confirmação'];
-let passo = 1;
+let passo = 1, avisouTurbo = false;
 function renderSteps() {
   $('steps').innerHTML = TITULOS.map((t, i) => {
     const n = i + 1, cls = n === passo ? 'on' : n < passo ? 'done' : '';
@@ -1053,12 +1057,15 @@ function irPara(n) {
 function podeAvancar(de) {
   if (de === 2) {
     const c = cfg();
-    // Medido: baixa os 2,7 GB e trava na criação da sessão, com 2,7 GB residentes e
-    // CPU parada. Barrar aqui poupa o download inteiro e uma aba pendurada.
-    if (c.engine === 'local' && /large-v3-turbo/.test(c.model))
-      return aviso('O large-v3-turbo não funciona no navegador: ele exige o encoder fp32 de 2,4 GB, ' +
-        'que não cabe no limite de memória do runtime, e trava depois de baixar tudo.\n\n' +
-        'Use o whisper-small aqui, ou o motor de API com o large-v3-turbo da Groq, que custa centavos.', $('model'));
+    // Travou no teste, mas quem escolher decide: avisa uma vez e deixa passar.
+    if (c.engine === 'local' && /large-v3-turbo/.test(c.model) && !avisouTurbo) {
+      avisouTurbo = true;
+      return aviso('Aviso: no teste aqui o large-v3-turbo baixou os 2,7 GB e travou na criação da sessão, ' +
+        'com 2,7 GB de memória presos e a CPU parada. O encoder fp32 dele tem 2,4 GB e o runtime do navegador ' +
+        'é de 32 bits, com teto de 4 GB.\n\n' +
+        'O whisper-medium (1,6 GB) é o maior que deve caber. Se quiser tentar o turbo mesmo assim, ' +
+        'clique em Próximo de novo.', $('model'));
+    }
     if (c.engine === 'remote') {
       if (PROVIDERS[c.provider].chave && !c.key) return aviso('Informe a API key do provedor.', $('apiKey'));
       if (c.provider === 'azure' && (!S.azure.endpoint || !S.azure.deployment)) return aviso('Preencha endpoint e deployment do Azure.', $('azEndpoint'));

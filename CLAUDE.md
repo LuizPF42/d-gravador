@@ -6,10 +6,11 @@ Funcionando de ponta a ponta, verificado no Chrome com WebGPU numa RTX 3060: cli
 
 Aberto, em ordem de valor:
 
-1. ~~Comparar small e turbo~~ — feito em 09/08/2026. O **turbo não roda no navegador**: exige encoder fp32 de 2,4 GB, baixa tudo e trava na criação da sessão, com 2,7 GB residentes e CPU parada. Está barrado na interface. O **small é o teto prático e deve ser o padrão de uso**: medido na RTX 3060, 2,1× tempo real contra 2,2× do base, isto é, mesma velocidade com qualidade melhor. Para qualidade de large-v3, usar o motor de API com a Groq (~R$ 0,14 numa reunião de 38 min).
-2. **O motor WhisperX nunca foi executado.** O código segue o contrato documentado da Replicate, mas não se sabe se o navegador consegue chamar `api.replicate.com` direto ou se a CORS bloqueia. Nenhuma linha desse caminho foi testada contra o serviço.
-3. ~~Web Worker~~ — feito em 09/08/2026.
-4. **Caractere quebrado ocasional** (`er�ança`): um multibyte partido entre dois tokens no timestamp por palavra. Um caso em 4911 palavras. Sem correção limpa conhecida.
+1. ~~Comparar small e turbo~~ — feito em 09/08/2026. O **turbo travou** no teste: exige encoder fp32 de 2,4 GB, baixa tudo e congela na criação da sessão, com 2,7 GB residentes e CPU parada em 5s por mais de dois minutos. Continua na lista, com aviso, porque o limite é entre 1,6 GB (medium, que carrega) e 2,7 GB, e vale a pessoa tentar na própria máquina. O **small é o teto prático e deve ser o padrão de uso**: medido na RTX 3060, 2,1× tempo real contra 2,2× do base, isto é, mesma velocidade com qualidade melhor. Para qualidade de large-v3, usar o motor de API com a Groq (~R$ 0,14 numa reunião de 38 min).
+2. **`whisper-medium` carrega, mas os timestamps saíram errados numa execução.** O modelo (1620 MB) roda a 1,4× tempo real e transcreve visivelmente melhor que o base: acertou "Raissa" e "mini-workshop" onde o base deu "raíça" e "mini workshop". Só que o resultado veio com **1 locutor apesar da diarização ter achado 2**, e o primeiro turno saiu com duração zero em 00:30, que é exatamente a fronteira da primeira janela. Parece que a primeira janela devolveu timestamps degenerados e todas as palavras caíram no mesmo segmento. **Observado uma vez, não confirmado.** Se reproduzir, investigar as `alignment_heads` desse repositório.
+3. **O motor WhisperX nunca foi executado.** O código segue o contrato documentado da Replicate, mas não se sabe se o navegador consegue chamar `api.replicate.com` direto ou se a CORS bloqueia. Nenhuma linha desse caminho foi testada contra o serviço.
+4. ~~Web Worker~~ — feito em 09/08/2026.
+5. **Caractere quebrado ocasional** (`er�ança`): um multibyte partido entre dois tokens no timestamp por palavra. Um caso em 4911 palavras. Sem correção limpa conhecida.
 
 Áudios de teste da pessoa, duas reuniões reais de ~38 min, duas vozes cada:
 `C:\Users\user\Documents\Zoom\2026-05-21 11.24.54 …\audio1827336886.m4a` e
