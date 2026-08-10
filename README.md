@@ -23,18 +23,47 @@ Medido em 10/08/2026 contra a API do portal: o middleware de CORS **está funcio
 
 As três liberações:
 
-1. **Na API**, acrescentar a origem desta página à lista permitida. Se o app for aberto como arquivo local, a origem é a string literal `null`; se for servido, é o endereço correspondente.
-   Detalhe que custa tempo: o portal responde `access-control-allow-credentials: true`, e com isso ligado o FastAPI **se recusa a ecoar `"*"`**. A lista precisa ser explícita.
-2. **Na conta de armazenamento**, regra de CORS permitindo `PUT`, porque o upload vai direto para o Blob via URL assinada, sem passar pela API.
-3. **Na mesma conta**, regra permitindo `GET`, para o app baixar o `result_url`.
+**1. Na API do portal**, acrescentar estas duas origens à lista permitida:
 
-Só a primeira está no código do portal; as outras duas são configuração do Azure Storage. Se apenas a primeira for feita, a execução cria o pedido e falha no envio do áudio.
+```
+null
+http://localhost:8099
+```
+
+São duas porque o app tem dois modos de uso, e vale conceder os dois:
+
+- `null` é o que o navegador envia quando a página é aberta **como arquivo local**, com duplo clique. É o modo que o projeto trata como requisito, porque é o que dispensa qualquer instalação. Em contrapartida é uma origem ampla: ela vale para qualquer arquivo HTML local, em qualquer máquina. Quem tiver a chave de API entra; quem não tiver, não — mas é justo considerar isso antes de conceder.
+- `http://localhost:8099` é o que aparece quando a pasta é **servida** antes de abrir (`py -m http.server 8099`). É origem específica e de aprovação mais tranquila, ao custo de rodar um comando antes de usar.
+
+Se só uma for concedida, tudo bem: o app funciona nos dois modos, e quem usa se adapta ao que estiver liberado.
+
+> **Detalhe que custa tempo:** o portal responde `access-control-allow-credentials: true`. Com isso ligado o FastAPI **se recusa a ecoar `"*"`**, então tentar resolver com `allow_origins=["*"]` continua falhando, sem mensagem que explique. A lista precisa ser explícita.
+
+Não adianta hospedar a página em domínio próprio para evitar isso. O GitHub Pages não publica de repositório privado no plano gratuito e, mesmo quando publica, deixa o site acessível na internet, o que não é o que se quer aqui.
+
+**2. Na conta de armazenamento**, regra de CORS permitindo `PUT`, com as mesmas origens, porque o upload vai direto para o Blob via URL assinada, sem passar pela API.
+
+**3. Na mesma conta**, regra permitindo `GET`, para o app baixar o `result_url`.
+
+Só a primeira está no código do portal; as outras duas são configuração do Azure Storage, em outro lugar do painel. **Se apenas a primeira for feita, a execução cria o pedido e falha no envio do áudio**, com erro que parece de rede — o app tenta explicar isso na mensagem, mas é a armadilha mais provável.
 
 ### O que o app espera de volta
 
 O motor consome o fluxo já documentado no `openapi.json` do portal: `POST /api/v1/uploads/sas` → `PUT` no Blob → `POST /api/v1/requests` → polling em `GET /api/v1/requests/{id}` → `GET result_url`. Autenticação por `x-api-key`.
 
 O ponto que importa para a qualidade: **o resultado precisa ser JSON com `segments[]`, cada um com `speaker`, `start`, `end` e `text`.** É desse campo `speaker` que sai a separação de falantes. Se o resultado vier como texto corrido ou SRT, a transcrição aparece, mas num locutor só, e o app avisa no log — essa informação não tem como ser recuperada depois.
+
+### Teste de aceite
+
+Este comando prova que a liberação 1 funcionou, sem precisar abrir o app. Basta aparecer uma linha `access-control-allow-origin` na saída:
+
+```bash
+curl -i -X OPTIONS https://SEU-PORTAL/api/v1/requests -H "Origin: null" -H "Access-Control-Request-Method: POST" -H "Access-Control-Request-Headers: x-api-key,content-type"
+```
+
+Hoje esse mesmo comando devolve `400` e **nenhuma** linha `access-control-allow-origin`, que é exatamente o bloqueio. Trocando `Origin: null` pela origem do frontend do portal ele devolve `200` com o cabeçalho, o que mostra que o middleware está certo e só falta a entrada na lista.
+
+As liberações 2 e 3 não têm teste equivalente por fora, porque dependem de uma URL assinada válida. Elas aparecem na primeira execução real: o pedido é criado e o envio do áudio falha.
 
 ## Modelos do motor Navegador
 
