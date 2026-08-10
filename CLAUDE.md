@@ -1,21 +1,23 @@
 # WebGPU Transcribe — notas para agentes
 
-## Estado em 09/08/2026
+## Estado em 10/08/2026
 
-Funcionando de ponta a ponta, verificado no Chrome com WebGPU numa RTX 3060: clipe de 90s com troca de locutor saiu em 5 turnos, 2 locutores, troca marcada em 00:15,5 contra 00:15 reais, a 2,0× tempo real, com a página respondendo o tempo todo.
+**O escopo mudou.** O app tinha cinco destinos remotos (OpenAI, Groq, Azure OpenAI, servidor compatível, Replicate) e agora tem **dois motores só**: `local` e `portal`. O objetivo passou a ser combinar o processamento no navegador com um único destino interno — o portal de serviços do LabDados, que roda WhisperX em GPU — como piloto para depois migrar esse portal para o servidor próprio da instituição. Tudo que era API genérica foi removido de propósito; não reintroduzir sem que alguém peça.
+
+O motor `local` está **verificado funcionando** depois do corte: execução completa em `http://localhost:8099`, download do modelo, transcrição, diarização e render dos turnos, sem referência órfã na página.
+
+O motor `portal` **nunca foi executado contra o serviço**, e não é possível executar ainda. Ver a seção do portal.
 
 Aberto, em ordem de valor:
 
-1. ~~Comparar small e turbo~~ — feito em 09/08/2026. O **turbo travou** no teste: exige encoder fp32 de 2,4 GB, baixa tudo e congela na criação da sessão, com 2,7 GB residentes e CPU parada em 5s por mais de dois minutos. Continua na lista, com aviso, porque o limite é entre 1,6 GB (medium, que carrega) e 2,7 GB, e vale a pessoa tentar na própria máquina. O **small é o teto prático e deve ser o padrão de uso**: medido na RTX 3060, 2,1× tempo real contra 2,2× do base, isto é, mesma velocidade com qualidade melhor. Para qualidade de large-v3, usar o motor de API com a Groq (~R$ 0,14 numa reunião de 38 min).
+1. ~~Comparar small e turbo~~ — feito em 09/08/2026. O **turbo travou** no teste: exige encoder fp32 de 2,4 GB, baixa tudo e congela na criação da sessão, com 2,7 GB residentes e CPU parada em 5s por mais de dois minutos. Continua na lista, com aviso, porque o limite é entre 1,6 GB (medium, que carrega) e 2,7 GB, e vale a pessoa tentar na própria máquina. O **small é o teto prático e deve ser o padrão de uso**: medido na RTX 3060, 2,1× tempo real contra 2,2× do base, isto é, mesma velocidade com qualidade melhor. Para qualidade de large-v3, usar o motor `portal`.
 2. ~~medium com timestamps errados~~ — confirmado, mitigado e **medido contra gabarito** em 09/08/2026. O medium devolve timestamp degenerado em algumas janelas e o `buildTurns` **descartava** essas palavras: numa reunião de 38 min isso apagou 322s, 22% do áudio, em 15 lacunas, com frases cortadas no meio da palavra e turnos de duração zero em múltiplos de 20s, que é o passo da janela. Agora `preencherTempos()` interpola em vez de descartar. **A dúvida que estava aberta foi respondida: a interpolação NÃO recupera o texto.** Num clipe de 2 min com verdade conhecida o medium entregou 190 das 293 palavras, 65%, com um bloco contíguo de **55 palavras** desaparecido — os tempos foram preenchidos e a linha do tempo ficou contínua e plausível, mas as palavras não voltaram porque nunca chegaram em `out.chunks`. Isso agora é medido sozinho a cada execução, ver cobertura em duas checagens. **Consequência prática: o medium não deve ser usado**, e cabe um aviso duro no seletor ou a remoção dele da lista.
 
-3. **O motor WhisperX nunca foi executado.** O código segue o contrato documentado da Replicate, mas não se sabe se o navegador consegue chamar `api.replicate.com` direto ou se a CORS bloqueia. Nenhuma linha desse caminho foi testada contra o serviço.
-4. ~~Web Worker~~ — feito em 09/08/2026.
+3. ~~Replicate aceita chamada de navegador?~~ — **respondido em 10/08/2026: não.** Sondagem de preflight em `api.replicate.com/v1/predictions` devolve `200` com **nenhum** cabeçalho `access-control-*`, com origem `null` e com `http://localhost:8099`. Não é lista fechada, é ausência total, então nenhuma origem funciona e hospedar a página em domínio próprio não resolve. Só um proxy resolveria. O motor foi removido junto com os outros.
+4. **O motor `portal` está bloqueado por CORS, e a correção não é aqui.** Ver a seção do portal: são três liberações, duas delas na conta de armazenamento do Azure, e nenhuma pode ser feita deste lado.
 5. **Caractere quebrado ocasional** (`er�ança`): um multibyte partido entre dois tokens no timestamp por palavra. Um caso em 4911 palavras. Sem correção limpa conhecida.
 
-Áudios de teste da pessoa, duas reuniões reais de ~38 min, duas vozes cada:
-`C:\Users\user\Documents\Zoom\2026-05-21 11.24.54 …\audio1827336886.m4a` e
-`C:\Users\user\Documents\Zoom\2026-05-28 11.09.30 …\audio1247379605.m4a`.
+Áudios de teste da pessoa: duas reuniões reais de ~38 min, duas vozes cada, gravadas no Zoom e guardadas fora do repositório. Mais o clipe sintético de 2 min com gabarito, cuja receita está em "Qualidade medida contra gabarito".
 
 Aplicação de **arquivo único** (`index.html`): HTML + CSS + dois scripts inline, um deles carregado como Web Worker por Blob. Sem build, sem bundler, sem framework, sem dependência local. A única dependência é `@huggingface/transformers@3.7.6` pinada via CDN (jsdelivr). Manter assim, porque "abrir e funciona" é requisito, não acidente.
 
@@ -29,18 +31,37 @@ A thread principal só decodifica o áudio (Web Audio não existe em worker), tr
 
 > Cuidado ao medir responsividade pelo navegador: `requestAnimationFrame` e `setInterval` são congelados em aba de segundo plano, e isso me deu um falso "8,9 s de bloqueio". `MessageChannel` não sofre esse throttling.
 
-**Transcrição e diarização rodam em paralelo** (`Promise.all`), como no demo oficial. A diarização usa WASM e a transcrição local usa WebGPU, então uma ocupa a CPU enquanto a outra ocupa a GPU; com motor remoto, a diarização roda enquanto a rede trabalha. A estimativa do passo 4 reflete isso: o total é o da etapa mais lenta, não a soma. Duas barras de progresso, porque uma só seria disputada pelas duas etapas.
+**No motor `local`, transcrição e diarização rodam em paralelo** (`Promise.all`), como no demo oficial: a diarização usa WASM e a transcrição usa WebGPU, então uma ocupa a CPU enquanto a outra ocupa a GPU. A estimativa do passo 4 reflete isso: o total é o da etapa mais lenta, não a soma. Duas barras de progresso, porque uma só seria disputada pelas duas etapas.
+
+**No motor `portal` a diarização local não roda.** O WhisperX devolve o locutor junto do texto, na mesma passada, e rodar de novo aqui seria trabalho jogado fora. Isso foi medido e não é teoria: numa execução do Groq com 38 min de áudio o total foi 15 min, e **o gargalo era a diarização no navegador**, não a rede nem o provedor. Mover a transcrição para GPU remota sem mover a diarização junto não acelera nada.
 
 O worker limita progresso e prévia a 10 mensagens por segundo por canal. Sem isso são milhares de mensagens por execução, uma por token gerado.
 
 Assistente de 5 passos (Modelo, Configurações, Arquivos, Estimativa, Confirmação) sobre um pipeline de duas passagens: **diarizar** e depois **transcrever**, com o casamento palavra→locutor no fim. É a mesma forma do WhisperX.
 
-Três motores:
-- `local` — Whisper via transformers.js em WebGPU/WASM.
-- `remote` — `POST /audio/transcriptions` estilo OpenAI. Azure é o caso especial: URL `{endpoint}/openai/deployments/{dep}/audio/transcriptions?api-version=…` e header `api-key` no lugar de `Authorization: Bearer`.
-- `whisperx` — Replicate (Files API → predictions → polling). Devolve segmentos já com locutor, então pula a diarização local.
+Dois motores:
+- `local` — Whisper via transformers.js em WebGPU/WASM, com a diarização rodando ao lado no navegador.
+- `portal` — portal de serviços do LabDados, WhisperX em GPU. Devolve segmentos já com locutor, então pula a diarização local.
 
-Nos motores `local` e `remote` a diarização roda **sempre no navegador**.
+## O motor `portal`
+
+Fluxo tirado do `openapi.json` do portal, em `portalTranscribe()`:
+
+1. `POST /api/v1/uploads/sas` → devolve `upload_url` (URL assinada) e `blob_path`
+2. `PUT` no `upload_url`, com `x-ms-blob-type: BlockBlob` — **vai direto para o Azure Blob, não passa pela API**
+3. `POST /api/v1/requests` com `service_id: transcription`, `model_id: whisperx`, config, metadados do arquivo e os dados do pesquisador
+4. Polling em `GET /api/v1/requests/{id}` a cada 5s, pelos estados `PENDING → APPROVED → RUNNING → COMPLETED`, com `FAILED` e `REJECTED` como saídas de erro
+5. `GET result_url` — **de novo direto no Blob**
+
+Autenticação por `x-api-key`, não `Authorization: Bearer`. Isso é convenção do portal e diverge do padrão de mercado; foi conferido no `openapi.json` deles.
+
+> **São três liberações de CORS, em dois lugares, e é aqui que isso morre.** Medido em 10/08/2026: a API do portal responde `200` com `access-control-allow-origin` para a origem do frontend, e `400` sem esse cabeçalho para `null` (arquivo local) e para `http://localhost:8099`. O middleware funciona, a lista de origens é que é fechada. Além dela, os passos 2 e 5 falam com o Blob Storage, que tem CORS própria configurada na conta de armazenamento, fora do código do portal. **Se só a CORS da API for liberada, a execução cria o pedido e falha no upload**, com erro que parece de rede — por isso `friendly()` diz explicitamente onde olhar.
+>
+> Detalhe que custa tempo: o portal responde `access-control-allow-credentials: true`. Com isso ligado o FastAPI **se recusa a ecoar `"*"`**, então quem tentar resolver com `allow_origins=["*"]` vai ver continuar falhando.
+
+**O `output_format` importa mais que tudo.** `portalResultado()` lê tolerante: JSON com `segments[].speaker` é o caso bom e o único que produz separação de falantes; JSON com `text` ou texto corrido viram um turno só. Não é limitação de código, é ausência de informação — se o portal não marcar locutor, não há de onde tirar. O `run()` avisa no log quando a diarização estava ligada e nenhum turno veio com locutor.
+
+Não há fatiamento neste motor: o portal aceita até 2 GB, contra os ~25 MB das APIs estilo OpenAI. O arquivo original sobe como está quando existe (`sourceBlob`), porque o portal aceita `m4a`, `mp3`, `ogg`, `flac` e `wma`; só gravação de microfone, já decodificada, é remontada em WAV.
 
 ## Diarização (a parte que mais importa)
 
@@ -120,10 +141,9 @@ Não foi possível testar WebGPU fora do navegador, então não se sabe se `q4` 
 - **Timestamp fora de ordem é tão danoso quanto ausente**, e escapava porque `preencherTempos()` só olhava `null`. O whisper-base devolveu uma palavra em 50,0s seguida de outra em 40,0s, e os turnos saíram com a linha do tempo **andando para trás**, o que corrompe toda exportação. Por isso existe a passada de monotonicidade no fim de `preencherTempos()` e o `Math.max` no `last.end` de `buildTurns()`. Não remova achando redundante: o realinhamento também é avisado, porque tempo embaralhado é sintoma de o modelo ter se perdido naquela janela, e o texto de lá merece desconfiança.
 - **Cobertura são duas checagens, porque há duas formas de perder conteúdo.** Palavras: compara `out.text` com `out.chunks` e pega o texto que o modelo produziu mas não chegou aos turnos. Tempo: pega o trecho onde o modelo não produziu nada, que a contagem de palavras não enxerga. A medida de tempo sozinha **subestima a perda em cerca de 3×**, porque os turnos interpolados se esticam por cima dos buracos: medido no mesmo áudio, o tempo dizia 87% quando 20% das palavras tinham sumido, e 83% quando eram 35%. Por isso a mensagem do tempo diz explicitamente que é piso, não medida.
 - **Perda de dispositivo WebGPU** chega como texto interno do Dawn (`A valid external Instance reference no longer exists`), que não diz nada a ninguém — é a mesma armadilha do `ErrorEvent` vazio. `friendly()` traduz, e o `unhandledrejection` do worker passa por ele em vez de despejar a mensagem crua.
-- **Remoto**: arquivo original vai direto se ≤ 24 MB, senão o PCM é fatiado em WAV de ~600s cortado no ponto mais silencioso (`quietestNear`), com a codificação adiada até o envio.
-- **Fallbacks do remoto em cascata**: 400 → repete sem `verbose_json`; arquivo recusado (400/413/415/422) → replaneja como WAV **e re-deriva `wantWords`**, porque a OpenAI usa 400 tanto para formato de arquivo quanto para `response_format`.
-- **Azure**: default `2025-01-01-preview`, com migração de versões GA datadas gravadas no `localStorage`, que não devolvem `words`.
-- **Estimativa**: vazão real por configuração aprendida em `localStorage` (`webgpu-transcribe.rates`), com chutes iniciais em `RATE_PADRAO` (o de diarização vem de medição). A medição exclui download e compilação de modelo.
+- **O fatiamento em WAV foi removido junto com as APIs estilo OpenAI.** Ele existia por causa do teto de ~25 MB por requisição; o portal aceita 2 GB, então `quietestNear()` e `planWavPieces()` saíram. Se algum dia voltar um destino com limite pequeno, o código está no histórico do git.
+- **Estimativa**: vazão real por configuração aprendida em `localStorage` (`webgpu-transcribe.rates`), com chutes iniciais em `RATE_PADRAO` (o de diarização vem de medição). A medição exclui download e compilação de modelo. Para o `portal` a taxa padrão é chute grosseiro, porque mede fila e aprovação junto com a GPU.
+- **A chave do `localStorage` virou `.v2`** ao cortar os motores. O estado antigo guardava provedores que não existem mais e preço em dólar, e converter isso não valia; a chave nova simplesmente ignora o que havia.
 - **Concorrência**: flag `running` guarda `decode`, `loadUrl` e o botão de execução; iniciar com gravação em curso é recusado.
 - `log()` faz `append` de nó, nunca `innerHTML +=`, porque `#log` é live region.
 
@@ -135,26 +155,33 @@ Levantamento de um dia, para não ser refeito. O candidato é o **Parakeet TDT 0
 - **O transformers.js NÃO resolve isso, e não vai resolver empacotando modelo.** A partir da 4.2.0 ele tem Parakeet, mas só a classe `ParakeetForCTC` — conferido no bundle publicado, `ParakeetForTDT`, `TDT`, `RNNT` e `Transducer` aparecem **zero vezes**. Falta a arquitetura, não o artefato. E o Parakeet-CTC que ele suporta é **só inglês**; não existe CTC multilíngue. Esperar o `onnx-community` publicar a v3 em ONNX não desbloqueia nada.
 - **O único TDT no navegador é o `FluidInference/fluidaudio-web`**, que escreveu o laço do transdutor em Rust/WASM com kernels WGSL à mão. Esse é o ativo escasso deles, não a velocidade. Versão 0.1.0, uma semana de vida, uma estrela — trate como protótipo.
 - **O README deles mente sobre exigir empacotador.** O pacote publicado no npm é pré-compilado, com mapa de exportações por subcaminho, e o worker pool está dentro de um `try` que cai para decodificação em thread com um `console.warn`. Ou seja, deve carregar por CDN como a biblioteca do HuggingFace já carrega, inclusive em `file://`. **Não testado nessa configuração.**
-- **O caminho sem escrever código** é o servidor `groxaxo/parakeet-tdt-0.6b-v3-fastapi-openai` (MIT, 212 estrelas), que expõe `POST /v1/audio/transcriptions` com `verbose_json` e lista `words` — exatamente o que o motor `remote` já fala e o que o `buildTurns` precisa. Aponte a URL base para `http://localhost:5092/v1` sem chave. **Duas armadilhas**: o serviço de CPU está atrás de `profiles: ["cpu"]` no compose, e o servidor **não tem CORS** (o `main.py` só importa `FastAPI`), então precisa de `CORSMiddleware` com `allow_origins=["*"]` antes do build. Isso é bancada de teste, não caminho de distribuição: nenhum pesquisador instala Docker.
+- **O caminho sem escrever código** era o servidor `groxaxo/parakeet-tdt-0.6b-v3-fastapi-openai` (MIT, 212 estrelas), que expõe `POST /v1/audio/transcriptions` com `verbose_json` e lista `words`. Isso servia quando o app tinha o motor `remote` estilo OpenAI; **com o corte para dois motores, não há mais onde apontar**, então reaproveitar exigiria reintroduzir aquele motor. Ficam registradas as duas armadilhas, caso volte: o serviço de CPU está atrás de `profiles: ["cpu"]` no compose, e o servidor **não tem CORS** (o `main.py` só importa `FastAPI`).
 - **Sortformer (diarização do fluidaudio) não compensa.** É CC-BY-NC-4.0, contra o Apache-2.0 do wespeaker atual, então **pioraria** o licenciamento. Tem teto de 4 locutores. O próprio código diz que o caminho de áudio longo é "a follow-up", enquanto os arquivos reais têm 38 min. E no teste ele marcou todos os segmentos visíveis como `spk0` embora reportasse "2 speakers" no resumo — não conclusivo, porque a lista completa nunca foi obtida.
 
 ## Não verificado
 
-A Replicate pode não aceitar chamada direta de navegador (CORS). O código segue o contrato documentado, mas isso não foi testado contra o serviço. O erro de rede em `friendly()` orienta o usuário a usar proxy.
+**Todo o motor `portal`.** Ele foi escrito contra o `openapi.json` do serviço, campo por campo, mas nenhuma linha rodou contra o portal de verdade, porque a CORS barra antes de a primeira requisição sair. O que não se sabe, em ordem de risco:
+
+1. **O formato do resultado.** Se o `result_url` entrega JSON com `segments[].speaker`, funciona; qualquer outra coisa vira um turno só. É a incógnita que mais pesa, porque é justamente a diarização que motiva o motor.
+2. Se o `PUT` com `x-ms-blob-type: BlockBlob` é o que a URL assinada espera.
+3. Se os campos de `config` (`language`, `diarization`, `num_speakers`, `include_timestamps`, `output_format`) têm exatamente esses nomes no serviço. Vieram do catálogo `/api/services`, não da execução.
+4. Quanto tempo um pedido fica em `PENDING` na prática.
+
+Os arquivos `api.json`, `svc.json` e `resp.txt` (a especificação levantada do portal) estão no `.gitignore` de propósito: são a superfície interna de um serviço de terceiro e não devem ser publicados.
 
 ## Convenções
 
 - UI, comentários e mensagens em **pt-BR**. Sem travessão nos textos de interface.
 - Toda interpolação em `innerHTML` passa por `esc()`.
-- Estado de configuração vive em `S`, persistido em `webgpu-transcribe.settings`; `cfg()` devolve o retrato usado pela execução.
+- Estado de configuração vive em `S`, persistido em `webgpu-transcribe.settings.v2`; `cfg()` devolve o retrato usado pela execução.
 
 ## Teste manual mínimo
 
 Servir com `py -m http.server 8099` (o `python` na máquina dele é o atalho vazio da Store) ou `node servir.mjs`. **Testar também em `file://`**, que é como ele usa: lá o app cai para o modo página, e esse caminho quebra fácil sem ninguém notar. Para exercitar o fallback sem `file://`, injete `window.Worker = function(){ throw 0 };` antes dos scripts do app. Checklist:
 
-1. Os 5 passos avançam e voltam, e a validação barra a passagem quando falta chave, endpoint ou áudio.
+1. Os 5 passos avançam e voltam, e a validação barra a passagem quando falta URL, chave, nome, instituição, e-mail ou áudio. **Verificado em 10/08/2026** com os dois motores.
 2. Motor local em WebGPU e em WASM; trocar de modelo recarrega, repetir não.
-3. Motor de API contra um servidor local compatível sem chave.
+3. Motor `portal`: enquanto a CORS não for liberada, o teste possível é conferir que a falha aparece como mensagem do `friendly()` apontando as três liberações, e não como erro cru.
 4. Diarização ligada com `nspk=0` e com `nspk=2` num áudio de duas pessoas; renomear locutor; os 4 exports.
 5. Áudio longo (30 min ou mais): a aba não trava e a barra progride nas duas etapas.
 6. Máquina sem WebGPU: aviso no passo 2 e opção desabilitada.

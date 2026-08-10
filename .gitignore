@@ -10,6 +10,12 @@
 *.vtt
 transcricao*.json
 
+# especificações internas do portal, levantadas da API para escrever o motor.
+# Não publicar: são a superfície interna de um serviço de terceiro.
+api.json
+svc.json
+resp.txt
+
 # sistema / editor
 .DS_Store
 Thumbs.db

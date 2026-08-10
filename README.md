@@ -2,17 +2,43 @@
 
 Transcrição de áudio com diarização (quem disse o quê) em um único `index.html`. Sem build, sem servidor, sem dependência instalada. A interface é um assistente de 5 passos: Modelo, Configurações, Arquivos, Estimativa, Confirmação.
 
-O processamento roda num Web Worker quando o navegador permite, e aí a página continua respondendo enquanto trabalha e **transcrição e diarização rodam ao mesmo tempo**, com o tempo total sendo o da etapa mais lenta e não a soma. Onde worker não é permitido, como ao abrir o arquivo direto do disco, o app cai sozinho para execução na própria página, com o mesmo resultado.
+O processamento roda num Web Worker quando o navegador permite, e aí a página continua respondendo enquanto trabalha. Onde worker não é permitido, como ao abrir o arquivo direto do disco, o app cai sozinho para execução na própria página, com o mesmo resultado.
 
-## Três motores
+## Dois motores
 
 | Motor | Onde roda | Áudio sai da máquina | Custo |
 |---|---|---|---|
 | **Navegador** | Whisper + pyannote via [transformers.js](https://github.com/huggingface/transformers.js) em WebGPU (WASM como reserva) | Não | R$ 0 |
-| **API (BYOK)** | Transcrição em OpenAI / Groq / Azure OpenAI / servidor compatível. **Diarização continua local.** | Sim | ~US$ 0,0007 a 0,006 por minuto |
-| **WhisperX** | Transcrição e diarização juntas em GPU na Replicate | Sim | ~US$ 0,0058 por minuto + cold start |
+| **Portal** | WhisperX numa GPU do portal de serviços do LabDados: transcrição e diarização juntas, na mesma passada | Sim | ~R$ 0,03 por minuto |
 
-No motor Navegador os modelos são baixados uma vez do HuggingFace e ficam no cache do navegador, então depois disso funciona sem internet.
+A escolha é deliberadamente binária. **Navegador** é para material sensível, porque nada é enviado a lugar nenhum e não há serviço, contrato nem terceiro envolvido. **Portal** é para quando a qualidade precisa ser a melhor possível e o áudio é material que pode ser processado na infraestrutura da instituição.
+
+Não há mais motores de API genéricos (OpenAI, Groq, Azure OpenAI, Replicate). Eles existiram durante o desenvolvimento e foram removidos: o objetivo deste repositório passou a ser combinar o processamento local com um único destino interno.
+
+## Para quem administra o portal
+
+**Esta é a parte que precisa de ação do outro lado.** O app é uma página que roda dentro do navegador, sem servidor intermediário, e por isso depende de três liberações de CORS que hoje bloqueiam a chamada. Sem elas o navegador barra a requisição antes de a chave sequer ser enviada, e o erro que aparece parece falha de rede.
+
+Medido em 10/08/2026 contra a API do portal: o middleware de CORS **está funcionando**, mas a lista de origens só contém o frontend. Uma sondagem com a origem do frontend devolve `200` com `access-control-allow-origin`; com `null` (arquivo local) ou `http://localhost:8099` devolve `400` sem esse cabeçalho.
+
+As três liberações:
+
+1. **Na API**, acrescentar a origem desta página à lista permitida. Se o app for aberto como arquivo local, a origem é a string literal `null`; se for servido, é o endereço correspondente.
+   Detalhe que custa tempo: o portal responde `access-control-allow-credentials: true`, e com isso ligado o FastAPI **se recusa a ecoar `"*"`**. A lista precisa ser explícita.
+2. **Na conta de armazenamento**, regra de CORS permitindo `PUT`, porque o upload vai direto para o Blob via URL assinada, sem passar pela API.
+3. **Na mesma conta**, regra permitindo `GET`, para o app baixar o `result_url`.
+
+Só a primeira está no código do portal; as outras duas são configuração do Azure Storage. Se apenas a primeira for feita, a execução cria o pedido e falha no envio do áudio.
+
+### O que o app espera de volta
+
+O motor consome o fluxo já documentado no `openapi.json` do portal: `POST /api/v1/uploads/sas` → `PUT` no Blob → `POST /api/v1/requests` → polling em `GET /api/v1/requests/{id}` → `GET result_url`. Autenticação por `x-api-key`.
+
+O ponto que importa para a qualidade: **o resultado precisa ser JSON com `segments[]`, cada um com `speaker`, `start`, `end` e `text`.** É desse campo `speaker` que sai a separação de falantes. Se o resultado vier como texto corrido ou SRT, a transcrição aparece, mas num locutor só, e o app avisa no log — essa informação não tem como ser recuperada depois.
+
+## Modelos do motor Navegador
+
+Os modelos são baixados uma vez do HuggingFace e ficam no cache do navegador, então depois disso funciona sem internet.
 
 | Modelo Whisper | Download em WebGPU | Velocidade medida (RTX 3060) |
 |---|---|---|
@@ -22,18 +48,17 @@ No motor Navegador os modelos são baixados uma vez do HuggingFace e ficam no ca
 | medium | 1620 MB | 1,4× tempo real |
 | large-v3-turbo | 2749 MB | travou no teste |
 
-**Comece pelo small.** Ele roda praticamente na mesma velocidade do base e erra bem menos, porque o base é pequeno demais para ocupar a placa de vídeo.
+**Comece pelo small.** Ele roda praticamente na mesma velocidade do base e erra bem menos, porque o base é pequeno demais para ocupar a placa de vídeo. Medido contra gabarito num clipe sintético de 2 minutos: 2,05% de erro de palavra, cobertura de 100%, 16 de 16 turnos com o locutor correto.
 
-O **medium** carrega e transcreve melhor, mas numa execução os timestamps por palavra saíram errados e todos os turnos foram parar num locutor só. Está disponível para testar, com essa ressalva.
+O **medium não deve ser usado**. Ele devolve timestamp degenerado em algumas janelas e perde blocos inteiros de texto: no mesmo gabarito entregou 65% das palavras, com um bloco contíguo de 55 palavras desaparecido. A linha do tempo sai contínua e plausível, o que torna a perda invisível para quem lê.
 
-O **large-v3-turbo travou** aqui: o encoder fp32 dele tem 2,4 GB, e o runtime do navegador é de 32 bits com teto de 4 GB, então ele baixa os 2,7 GB e congela na criação da sessão. Como o medium (1,6 GB) carrega, o limite fica em algum ponto entre os dois. Continua na lista, com aviso, para quem quiser tentar na própria máquina. Para qualidade de large-v3 sem esse risco, use o motor de API com o `whisper-large-v3-turbo` da Groq, que custa cerca de R$ 0,14 numa reunião de 38 minutos.
+O **large-v3-turbo travou** aqui: o encoder fp32 dele tem 2,4 GB, e o runtime do navegador é de 32 bits com teto de 4 GB, então ele baixa os 2,7 GB e congela na criação da sessão. Continua na lista, com aviso, para quem quiser tentar na própria máquina.
 
-
-Os tamanhos são grandes porque o encoder precisa rodar em fp32. Testado numa RTX 3060: toda quantização de encoder quebra a saída em WebGPU — fp16 devolve uma palavra, q4 entra em loop, int8 nem carrega. Como o encoder dos modelos maiores vem em arquivo de dados externo, que não reporta progresso, a barra pode ficar em 100% enquanto ele ainda desce, e o log avisa o tamanho esperado antes de começar.
+Os tamanhos são grandes porque o encoder precisa rodar em fp32. Testado numa RTX 3060: toda quantização de encoder quebra a saída em WebGPU — fp16 devolve uma palavra, q4 entra em loop, int8 nem carrega.
 
 ## Como usar
 
-**Funciona clicando duas vezes no `index.html`.** Em `file://` o navegador dá à página uma origem opaca e não deixa criar Web Worker, então o app detecta isso sozinho e roda o processamento na própria thread da interface. O resultado é o mesmo; o custo é que a página trava por instantes durante a execução e as duas etapas deixam de correr em paralelo de verdade.
+**Funciona clicando duas vezes no `index.html`.** Em `file://` o navegador dá à página uma origem opaca e não deixa criar Web Worker, então o app detecta isso sozinho e roda o processamento na própria thread da interface. O resultado é o mesmo; o custo é que a página trava por instantes durante a execução.
 
 Para a versão fluida, sirva a pasta e abra `http://localhost:8099`:
 
@@ -43,54 +68,45 @@ py -m http.server 8099
 
 No Windows use `py`: o `python` costuma ser o atalho vazio da Microsoft Store. Se preferir Node, o repositório traz `node servir.mjs`, que faz o mesmo.
 
+Servir também é o que faz o **microfone** funcionar, porque o navegador só libera captura de áudio em `https://` ou `http://localhost`.
+
 Depois é só seguir os passos. Entrada por arquivo, arrastar e soltar, microfone ou URL direta. Saída em turnos por locutor na tela, com exportação em TXT, SRT, VTT e JSON. Clicar no nome do locutor renomeia.
 
 ## Diarização
 
-Roda sempre no navegador nos motores Navegador e API, em três etapas:
+No motor **Navegador** ela roda localmente, em três etapas:
 
 1. **Detecção de fala** com `pyannote-segmentation-3.0` em janelas de 10 segundos, que é o tamanho em que o modelo foi treinado.
-2. **Identificação de voz** com `wespeaker-voxceleb-resnet34-LM`, um embedding por trecho de fala.
+2. **Identificação de voz** com `wespeaker-voxceleb-resnet34-LM`.
 3. **Agrupamento** aglomerativo (average linkage, distância cosseno) dos embeddings.
 
-**Informe o número de falantes se você souber.** Numa entrevista você sabe que são 2, e com isso o agrupamento é cortado exatamente nesse ponto em vez de adivinhado por limiar. O campo aceita 0 para descobrir sozinho, o que é uma estimativa.
+No motor **Portal** ela não roda aqui: o WhisperX já devolve o locutor junto do texto, e refazer localmente seria trabalho jogado fora.
 
-Os embeddings saem de uma janela deslizante de 3 segundos a cada 2 dentro da fala, e não um por trecho: essa densidade é o que torna o agrupamento estável. Grupos com poucos membros são reatribuídos ao centróide do grupo grande mais próximo, o que descarta fragmentos espúrios.
+**Informe o número de falantes se você souber.** Numa entrevista você sabe que são 2, e com isso o agrupamento é cortado exatamente nesse ponto em vez de adivinhado por limiar.
 
-Validado em 4 casos com verdade conhecida (um clipe de 90s com 2 vozes, dois trechos de 10 min com 2 vozes cada, e os dois concatenados, que têm 3 vozes): 12 acertos em 12 entre automático, K informado igual a 2 e K informado igual a 3.
+Os embeddings saem de uma janela deslizante de 3 segundos a cada 2 dentro da fala, e não um por trecho: essa densidade é o que torna o agrupamento estável. Grupos com poucos membros são reatribuídos ao centróide do grupo grande mais próximo.
 
-Medido numa reunião real de 37,5 minutos: **25 segundos e 364 MB de pico**, encontrando os 2 falantes corretos tanto em automático quanto com o número informado.
-
-> Versões anteriores passavam o áudio inteiro num único forward do pyannote. Isso pedia 4,8 GB em 37 minutos de áudio e travava a aba, porque o WASM do navegador tem teto de 4 GB. Se você vier de uma versão antiga, é esse o bug corrigido.
+Validado em 4 casos com verdade conhecida: 12 acertos em 12 entre automático, K informado igual a 2 e K informado igual a 3. Numa reunião real de 37,5 minutos: **25 segundos e 364 MB de pico**, encontrando os 2 falantes corretos.
 
 ## Estimativa de tempo e custo
 
-O app mede a velocidade real de cada configuração a cada execução e guarda no navegador. A partir da segunda vez a estimativa do passo 4 usa a sua velocidade medida em vez de um chute, e durante a execução mostra quanto falta.
+O app mede a velocidade real de cada configuração a cada execução e guarda no navegador. A partir da segunda vez a estimativa do passo 4 usa a sua velocidade medida em vez de um chute.
 
-Os preços por minuto são valores de tabela dos provedores, conferidos manualmente e sujeitos a desatualizar. Em configurações avançadas dá para corrigir o preço e a cotação do dólar.
-
-## Notas por provedor
-
-- **OpenAI**: `whisper-1` devolve timestamps por palavra e permite diarização. `gpt-4o-transcribe` e `gpt-4o-mini-transcribe` só devolvem texto corrido, então a separação de falantes não funciona com eles.
-- **Groq**: opção mais barata, devolve timestamps por palavra.
-- **Azure OpenAI**: use uma api-version preview. As GA datadas (2024-06-01, 2024-10-21) não aceitam `timestamp_granularities` nem devolvem `words`, o que degrada a diarização.
-- **Servidor compatível**: qualquer um que exponha `POST /audio/transcriptions` no formato da OpenAI (speaches, faster-whisper-server, LocalAI, whisper.cpp server). O Ollama não faz transcrição de áudio.
-- **WhisperX na Replicate**: exige token da Replicate e token do HuggingFace, com os termos de `pyannote/speaker-diarization-3.1` e `pyannote/segmentation-3.0` aceitos na sua conta. **Não foi verificado se a Replicate aceita chamada direta de navegador.** Se a CORS bloquear, o app avisa e você aponta o campo de URL base para um proxy seu.
-
-Arquivos que cabem no limite do provedor (~25 MB) são enviados como estão. Maiores são fatiados em WAV 16 kHz mono de ~10 minutos, com corte no ponto mais silencioso perto da fronteira para não partir palavra.
+Para o Portal a estimativa é grosseira por natureza: ela não tem como prever quanto tempo o pedido fica aguardando aprovação, nem o cold start do serviço, que vai de 2 a 15 minutos quando a GPU está desligada.
 
 ## Privacidade
 
-Chaves e tokens ficam só no `localStorage` deste navegador e são enviados apenas ao endpoint configurado. No motor Navegador nada sai da máquina. Nos outros dois o áudio é enviado ao provedor escolhido, o que merece atenção em material sensível como entrevista de pesquisa.
+A chave do portal e os dados do pesquisador ficam só no `localStorage` deste navegador e são enviados apenas ao endereço configurado. No motor **Navegador** nada sai da máquina. No motor **Portal** o áudio é enviado e fica sujeito às regras de retenção do serviço, o que merece atenção em material sensível como entrevista de pesquisa com termo de consentimento.
 
 ## Se a transcrição sair repetitiva
 
-O Whisper às vezes entra em loop e repete a mesma expressão dezenas de vezes, principalmente na última janela do áudio, que vai quase toda preenchida com silêncio. O app remove essas repetições antes de montar o resultado e avisa quando isso acontece. Se ainda assim o texto sair repetitivo, vá em configurações avançadas e mude a **precisão do decoder** para `fp32`, que é mais lenta e não tem perda de quantização, ou use um modelo maior.
+O Whisper às vezes entra em loop e repete a mesma expressão dezenas de vezes, principalmente na última janela do áudio, que vai quase toda preenchida com silêncio. O app remove essas repetições antes de montar o resultado e avisa quando isso acontece. Se ainda assim o texto sair repetitivo, vá em configurações avançadas e mude a **precisão do decoder** para `fp32`, ou use um modelo maior.
 
 O texto que aparece durante o processamento é apenas uma **prévia da janela corrente** e mostra repetição por natureza, porque inclui as sobreposições entre janelas que são descartadas na montagem final. Julgue o resultado pelo texto final, não pela prévia.
 
 ## Limitações conhecidas
 
+- **O motor Portal nunca foi executado contra o serviço.** Ele segue o contrato do `openapi.json` do portal, mas nenhuma linha desse caminho foi testada de ponta a ponta, porque a CORS bloqueia antes. O motor Navegador está testado e funcionando.
 - **YouTube não é suportado.** O YouTube não entrega áudio a páginas de navegador. Baixe com `yt-dlp -x "URL"` e carregue o arquivo.
-- Tudo roda na thread principal. A interface cede o controle entre as janelas de processamento, mas em áudio muito longo a página fica pesada.
 - A diarização automática se apoia num limiar de distância entre vozes, então um participante que fala muito pouco pode ser absorvido por outro. Sempre que souber o número de falantes, informe.
+- Um caractere multibyte ocasionalmente sai partido no timestamp por palavra (um caso em 4911 palavras). Sem correção limpa conhecida.

@@ -113,24 +113,16 @@ node servir.mjs</code></pre>
       <p class="kv"><b>Contras:</b> Mais lento que GPU de nuvem, depende do hardware local</p>
       <p class="kv"><b>Custo:</b> R$ 0,00</p>
     </div>
-    <div class="card pick" data-engine="remote">
-      <h3>API de transcrição (BYOK) <span class="tag">SUA CHAVE</span></h3>
-      <p class="desc">Envia o áudio para OpenAI, Groq, Azure OpenAI ou um servidor compatível seu. A diarização continua rodando no navegador.</p>
-      <p class="kv"><b>Prós:</b> Rápido, não usa o seu hardware, qualidade do Whisper large</p>
-      <p class="kv"><b>Contras:</b> O áudio sai da máquina, custo por minuto, exige chave</p>
-      <p class="kv"><b>Custo:</b> <span id="c-remote">~US$ 0,006/min</span> conforme o provedor</p>
-    </div>
-    <div class="card pick" data-engine="whisperx">
-      <h3>WhisperX na Replicate (timestamps + diarização) <span class="tag gpu">GPU</span></h3>
-      <p class="desc">Whisper + pyannote com timestamps por palavra e diarização integrada, em GPU de nuvem.</p>
-      <p class="kv"><b>Prós:</b> Timestamps precisos, diarização integrada, não usa o seu hardware</p>
-      <p class="kv"><b>Contras:</b> Setup mais complexo, exige token HuggingFace, o áudio sai da máquina</p>
-      <p class="kv"><b>Custo:</b> <span id="c-wx">~US$ 0,0058/min</span> + cold start</p>
-      <p class="kv warn"><b>Aviso:</b> não verifiquei se a Replicate aceita chamada direta de navegador. Se a CORS bloquear, use um proxy seu no campo de URL base.</p>
+    <div class="card pick" data-engine="portal">
+      <h3>Portal do LabDados (WhisperX em GPU) <span class="tag gpu">GPU</span></h3>
+      <p class="desc">Envia o áudio para o portal de serviços do LabDados, que roda WhisperX numa GPU. Lá a transcrição e a separação de falantes acontecem juntas, na mesma passada, e o app só recebe o resultado pronto.</p>
+      <p class="kv"><b>Prós:</b> Qualidade de large-v3, diarização integrada, não usa o seu hardware, processamento em território brasileiro</p>
+      <p class="kv"><b>Contras:</b> O áudio sai da máquina, exige chave do portal, o pedido passa por aprovação</p>
+      <p class="kv"><b>Custo:</b> <span id="c-portal">~R$ 0,03/min</span> de áudio, cobrado no orçamento do LabDados</p>
     </div>
     <div class="card">
       <h2>Em dúvida sobre qual escolher?</h2>
-      <p class="desc" style="margin-bottom:0">Se o áudio é sensível (entrevista de pesquisa, dado pessoal), fique no <b>Navegador</b>: nada é enviado para lugar nenhum. Se quer velocidade e não se importa em enviar o áudio, a <b>API</b> resolve bem e é a opção mais barata. O <b>WhisperX</b> só compensa quando a separação de falantes precisa ser a melhor possível e o áudio é longo, porque ele faz transcrição e diarização juntas numa GPU.</p>
+      <p class="desc" style="margin-bottom:0">Se o áudio é sensível (entrevista de pesquisa, dado pessoal com termo de consentimento), fique no <b>Navegador</b>: nada é enviado para lugar nenhum, e não há serviço, contrato nem terceiro envolvido. Use o <b>Portal</b> quando a qualidade precisar ser a melhor possível e o áudio já for material que pode ser processado na infraestrutura da instituição, como reunião interna.</p>
     </div>
     <div class="nav"><span></span><button data-go="2">Próximo ›</button></div>
   </section>
@@ -159,7 +151,7 @@ node servir.mjs</code></pre>
           <option value="onnx-community/whisper-large-v3-turbo_timestamped">large-v3-turbo — travou no teste, mas dá para tentar</option>
         </select>
         <p class="help">Modelo pequeno erra bastante em nome próprio, sigla e jargão. <b>Prefira o small:</b> medido numa RTX 3060, ele roda a 2,1× tempo real contra 2,2× do base, ou seja, praticamente a mesma velocidade com qualidade melhor, porque o base é pequeno demais para ocupar a placa. O download acontece uma vez e fica no cache do navegador: <b id="h-tam"></b>
-        <b>O large-v3-turbo não roda aqui</b>, e isso foi medido: como todo encoder quantizado quebra em WebGPU, ele precisa do encoder fp32 de 2,4 GB, que o runtime não consegue montar dentro do limite de 4 GB do WASM de 32 bits. Ele baixa tudo e depois congela. Para essa qualidade, use o motor de API com o <code>whisper-large-v3-turbo</code> da Groq, que sai por cerca de R$ 0,14 numa reunião de 38 minutos. Localmente, o <b>small</b> é o teto prático.</p>
+        <b>O large-v3-turbo não roda aqui</b>, e isso foi medido: como todo encoder quantizado quebra em WebGPU, ele precisa do encoder fp32 de 2,4 GB, que o runtime não consegue montar dentro do limite de 4 GB do WASM de 32 bits. Ele baixa tudo e depois congela. Para essa qualidade, use o motor <b>Portal</b>, que roda large-v3 numa GPU de verdade. Localmente, o <b>small</b> é o teto prático.</p>
       </div>
 
       <div class="field" id="f-device">
@@ -168,51 +160,31 @@ node servir.mjs</code></pre>
         <p class="help" id="h-gpu">WebGPU usa a placa de vídeo e é várias vezes mais rápido. WASM roda na CPU e serve de reserva.</p>
       </div>
 
-      <div id="f-remote" hidden>
+      <div id="f-portal" hidden>
         <div class="field">
-          <label class="top" for="provider">Provedor</label>
-          <select id="provider">
-            <option value="openai">OpenAI</option><option value="groq">Groq</option>
-            <option value="azure">Azure OpenAI</option><option value="custom">Servidor OpenAI-compatível</option>
-          </select>
-          <p class="help" id="h-prov"></p>
+          <label class="top" for="ptBase">URL base do portal</label>
+          <input type="text" id="ptBase" spellcheck="false" placeholder="https://SEU-PORTAL.azurecontainerapps.io">
+          <p class="help">Endereço da API do portal, sem barra no fim. O app acrescenta os caminhos <code>/api/v1/…</code> sozinho.</p>
         </div>
         <div class="row" style="margin-bottom:22px">
-          <div class="field" id="f-base" hidden><label class="top" for="baseUrl">URL base</label>
-            <input type="text" id="baseUrl" placeholder="http://localhost:8000/v1" spellcheck="false"></div>
-          <div class="field" id="f-endpoint" hidden><label class="top" for="azEndpoint">Endpoint</label>
-            <input type="text" id="azEndpoint" placeholder="https://SEU-RECURSO.openai.azure.com" spellcheck="false"></div>
-          <div class="field" id="f-deployment" hidden><label class="top" for="azDeployment">Deployment</label>
-            <input type="text" id="azDeployment" placeholder="whisper" spellcheck="false"></div>
-          <div class="field" id="f-apiver" hidden><label class="top" for="azVersion">API version</label>
-            <input type="text" id="azVersion" spellcheck="false"></div>
-          <div class="field" id="f-rmodel"><label class="top" for="rModel">Modelo</label>
-            <input type="text" id="rModel" list="dl-openai" spellcheck="false"></div>
-          <div class="field"><label class="top" for="apiKey">API key</label>
-            <input type="password" id="apiKey" placeholder="sk-…" autocomplete="off"></div>
+          <div class="field"><label class="top" for="ptKey">Chave de API</label>
+            <input type="password" id="ptKey" placeholder="chave recebida por e-mail" autocomplete="off"></div>
+          <div class="field"><label class="top" for="ptNome">Seu nome</label>
+            <input type="text" id="ptNome" placeholder="Nome do pesquisador" autocomplete="off"></div>
         </div>
-        <datalist id="dl-openai"><option value="whisper-1"><option value="gpt-4o-transcribe"><option value="gpt-4o-mini-transcribe"></datalist>
-        <datalist id="dl-groq"><option value="whisper-large-v3-turbo"><option value="whisper-large-v3"></datalist>
-        <datalist id="dl-custom"><option value="Systran/faster-whisper-large-v3"><option value="Systran/faster-whisper-small"></datalist>
-      </div>
-
-      <div id="f-wx" hidden>
         <div class="row" style="margin-bottom:22px">
-          <div class="field"><label class="top" for="wxKey">Token da Replicate</label>
-            <input type="password" id="wxKey" placeholder="r8_…" autocomplete="off"></div>
-          <div class="field"><label class="top" for="hfKey">Token do HuggingFace</label>
-            <input type="password" id="hfKey" placeholder="hf_…" autocomplete="off"></div>
+          <div class="field"><label class="top" for="ptInst">Instituição</label>
+            <input type="text" id="ptInst" placeholder="Instituição ou programa" autocomplete="off"></div>
+          <div class="field"><label class="top" for="ptEmail">E-mail</label>
+            <input type="email" id="ptEmail" placeholder="voce@instituicao.br" autocomplete="off"></div>
         </div>
-        <div class="field"><label class="top" for="wxBase">URL base da API</label>
-          <input type="text" id="wxBase" spellcheck="false">
-          <p class="help">Deixe em <code>https://api.replicate.com/v1</code> para chamar direto. Se a chamada for bloqueada por CORS, aponte para um proxy seu que repasse as requisições.</p>
-        </div>
-        <p class="help">O token do HuggingFace é exigido pelo WhisperX para baixar os modelos do pyannote, e você precisa aceitar os termos de <code>pyannote/speaker-diarization-3.1</code> e <code>pyannote/segmentation-3.0</code> na sua conta. Ambos os tokens ficam só neste navegador.</p>
+        <p class="help">O portal exige esses dados em cada pedido, para registro de uso e controle de orçamento. Eles ficam salvos só neste navegador, junto com a chave.</p>
+        <p class="help"><b>O pedido passa por aprovação.</b> Depois de enviar, ele fica com status pendente até alguém do LabDados aprovar, e o app segue acompanhando até terminar. Em áudio longo isso pode demorar, e fechar a aba cancela o acompanhamento.</p>
       </div>
 
       <div class="field">
         <div class="chk"><input type="checkbox" id="diar"><label for="diar">Diarização (separar falantes)</label></div>
-        <p class="help">Separa o áudio por quem falou, marcando cada trecho com Locutor 1, Locutor 2 e assim por diante. Útil para entrevistas, audiências, reuniões e podcasts. Para um falante só (palestra, ditado), deixe desligada, porque sai mais rápido. Nos motores Navegador e API ela roda sempre na sua máquina, mesmo quando a transcrição é remota.</p>
+        <p class="help">Separa o áudio por quem falou, marcando cada trecho com Locutor 1, Locutor 2 e assim por diante. Útil para entrevistas, audiências, reuniões e podcasts. Para um falante só (palestra, ditado), deixe desligada, porque sai mais rápido. No motor <b>Navegador</b> ela roda na sua máquina; no <b>Portal</b> ela vem junto com a transcrição, feita pelo WhisperX na mesma passada.</p>
       </div>
 
       <div class="field">
@@ -226,7 +198,7 @@ node servir.mjs</code></pre>
         <div class="field" style="margin-top:14px">
           <label class="top" for="ctx">Vocabulário e contexto</label>
           <input type="text" id="ctx" placeholder="nomes próprios, siglas, termos técnicos…">
-          <p class="help">Lista de palavras que o modelo tende a errar, separadas por vírgula. Enviado como <i>prompt</i> nos motores de API e no WhisperX. O motor Navegador ignora este campo.</p>
+          <p class="help">Lista de palavras que o modelo tende a errar, separadas por vírgula. Vai junto do pedido no motor <b>Portal</b>. O motor Navegador ignora este campo.</p>
         </div>
         <div class="field">
           <label class="top" for="dec">Precisão do decoder</label>
@@ -238,13 +210,10 @@ node servir.mjs</code></pre>
           </select>
           <p class="help">A quantização reduz memória e acelera a geração, mas em modelo pequeno pode degradar o texto e fazer o Whisper entrar em loop, repetindo a mesma expressão. <b>Se a transcrição sair repetitiva, troque para fp32.</b> Só afeta o motor Navegador.</p>
         </div>
-        <div class="row">
-          <div class="field"><label class="top" for="usdbrl">Cotação do dólar (R$)</label>
-            <input type="number" id="usdbrl" min="0" step="0.01">
-            <p class="help">Usada só para mostrar o custo em reais. Ajuste para a cotação do dia.</p></div>
-          <div class="field"><label class="top" for="preco">Preço por minuto de áudio (US$)</label>
-            <input type="number" id="preco" min="0" step="0.0001">
-            <p class="help">Preenchido com o valor de tabela do provedor escolhido, que pode estar desatualizado. Confira no site dele e corrija aqui se precisar.</p></div>
+        <div class="field">
+          <label class="top" for="preco">Preço por minuto de áudio (R$)</label>
+          <input type="number" id="preco" min="0" step="0.001">
+          <p class="help">Usado só para estimar o custo antes de rodar. Vem preenchido com o valor de tabela do portal, que pode desatualizar. O motor Navegador não usa este campo, porque não tem custo por uso.</p>
         </div>
       </details>
     </div>
@@ -667,7 +636,15 @@ async function localTranscribe(c) {
   return { words: out.chunks ?? [], text: out.text };
 }
 
-// ---- ASR remoto (OpenAI-compatível) ------------------------------------------
+// ---- ASR no portal do LabDados -----------------------------------------------
+// Fluxo tirado do openapi do portal: pede uma URL assinada, sobe o áudio direto no
+// Blob, cria o pedido, acompanha o status e baixa o result_url.
+//
+// São TRÊS destinos de rede, não um. O passo 1, 3 e 4 falam com a API do portal; os
+// passos 2 e 5 falam direto com o Azure Blob Storage, que tem CORS própria, definida
+// na conta de armazenamento e não no código do portal. Quando só a CORS da API está
+// liberada, a execução passa da criação do pedido e morre no upload, com uma falha
+// que parece erro de rede. Se isso acontecer, é a regra do Blob que falta.
 class ApiError extends Error {
   constructor(status, body) { super(`HTTP ${status}: ${String(body).slice(0, 400)}`); this.status = status; }
 }
@@ -681,124 +658,115 @@ function pcmToWav(f32) {
   for (let i = 0; i < n; i++) { const s = Math.max(-1, Math.min(1, f32[i])); v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true); }
   return new Blob([buf], { type: 'audio/wav' });
 }
-function quietestNear(t) {                         // janela de 0.2s mais silenciosa em t±20s
-  const win = Math.round(0.2 * SR);
-  const a = Math.max(0, Math.round((t - 20) * SR)), z = Math.min(audio.length - win, Math.round((t + 20) * SR));
-  let best = t, bestE = Infinity;
-  for (let s = a; s < z; s += win >> 1) {
-    let e = 0; for (let i = s; i < s + win; i += 4) e += audio[i] * audio[i];
-    if (e < bestE) { bestE = e; best = (s + win / 2) / SR; }
-  }
-  return best;
-}
-const PIECE_S = 600;                               // 600s de WAV 16k mono ≈ 19MB, sob o limite de 25MB
-function planWavPieces() {
-  const dur = audio.length / SR, cuts = [];
-  for (let t = PIECE_S; t < dur - 60; t += PIECE_S) cuts.push(quietestNear(t));
-  const b = [0, ...cuts, dur], pieces = [];
-  for (let i = 0; i + 1 < b.length; i++) {
-    const s = Math.round(b[i] * SR), e = Math.round(b[i + 1] * SR);
-    pieces.push({ off: b[i], name: `parte-${i + 1}.wav`, make: () => pcmToWav(audio.subarray(s, e)) });
-  }
-  return pieces;
-}
-async function apiCall(c, blob, name, wantWords) {
-  const fd = new FormData();
-  fd.append('file', blob, name);
-  if (c.provider !== 'azure') fd.append('model', c.rmodel);
-  if (c.lang) fd.append('language', c.lang);
-  if (c.ctx) fd.append('prompt', c.ctx);
-  fd.append('response_format', wantWords ? 'verbose_json' : 'json');
-  if (wantWords) { fd.append('timestamp_granularities[]', 'word'); fd.append('timestamp_granularities[]', 'segment'); }
-  const headers = c.provider === 'azure' ? { 'api-key': c.key } : (c.key ? { Authorization: 'Bearer ' + c.key } : {});
-  const res = await fetch(c.url, { method: 'POST', headers, body: fd });
-  if (!res.ok) throw new ApiError(res.status, await res.text().catch(() => ''));
-  return res.json();
-}
-async function remoteTranscribe(c) {
-  let pieces = (sourceBlob && sourceBlob.size <= 24 * 1048576)
-    ? [{ off: 0, name: audioName || 'audio', blob: sourceBlob, orig: true }] : planWavPieces();
-  let wantWords = !/gpt-4o/i.test(c.rmodel);       // gpt-4o-transcribe* não aceita verbose_json
-  const words = []; let text = '';
-  const dur = audio.length / SR, ts = performance.now();
-  for (let i = 0; i < pieces.length; i++) {
-    const pc = pieces[i], done = pc.off, el = (performance.now() - ts) / 1000;
-    const eta = done > 0 && el > 1 ? (dur - done) * el / done : Math.max(2, dur / (c.taxa || 25) - el);
-    prog('asr', 'Transcrevendo via API', pieces.length > 1 ? done / dur * 100 : null,
-      `parte ${i + 1}/${pieces.length}${eta ? ` · faltam ~${fmtDur(eta)}` : ''}`);
-    const blob = pc.blob ?? pc.make();
-    let r;
-    try {
-      try { r = await apiCall(c, blob, pc.name, wantWords); }
-      catch (e) {
-        if (e instanceof ApiError && e.status === 400 && wantWords) {
-          wantWords = false;
-          log('Provedor recusou verbose_json, repetindo sem timestamps de palavra.', 'warn');
-          r = await apiCall(c, blob, pc.name, false);
-        } else throw e;
-      }
-    } catch (e) {
-      if (pc.orig && e instanceof ApiError && [400, 413, 415, 422].includes(e.status)) {
-        log(`Provedor recusou o arquivo original (${e.status}), reenviando como WAV 16kHz mono.`, 'warn');
-        pieces = planWavPieces(); i = -1; words.length = 0; text = '';
-        wantWords = !/gpt-4o/i.test(c.rmodel);     // o 400 pode ter sido do arquivo, não do formato
-        continue;
-      }
-      throw e;
-    }
-    if (r.words?.length) for (const w of r.words) words.push({ text: ' ' + w.word, timestamp: [w.start + pc.off, w.end + pc.off] });
-    else if (r.segments?.length) for (const g of r.segments) words.push({ text: ' ' + String(g.text).trim(), timestamp: [g.start + pc.off, g.end + pc.off] });
-    text += (text ? ' ' : '') + (r.text ?? '').trim();
-    live(text.slice(-400));
-  }
-  return { words: words.length ? words : null, text };
-}
 
-// ---- WhisperX na Replicate ---------------------------------------------------
-// Contrato conforme a documentação da Replicate (Files API + predictions + polling).
-// Não foi possível verificar se o navegador consegue chamar api.replicate.com direto:
-// se a CORS bloquear, o erro de rede aparece em friendly() e o usuário aponta o campo
-// de URL base para um proxy próprio.
-const WX_MODEL = 'victor-upmeet/whisperx';
-async function whisperxTranscribe(c) {
-  const base = c.wxBase.replace(/\/+$/, ''), auth = { Authorization: 'Bearer ' + c.wxKey };
-  prog('asr', 'Enviando áudio', null, MB(sourceBlob?.size ?? 0));
-  const fd = new FormData();
-  fd.append('content', sourceBlob ?? pcmToWav(audio), audioName || 'audio.wav');
-  const up = await fetch(base + '/files', { method: 'POST', headers: auth, body: fd });
-  if (!up.ok) throw new ApiError(up.status, await up.text().catch(() => ''));
-  const fileUrl = (await up.json()).urls?.get;
-  if (!fileUrl) throw new Error('A Replicate não devolveu a URL do arquivo enviado.');
+const PT_FASE = {
+  PENDING:  'Aguardando aprovação no portal',
+  APPROVED: 'Aprovado, aguardando a GPU',
+  RUNNING:  'Transcrevendo no portal',
+};
 
-  const input = {
-    audio_file: fileUrl, language: c.lang || undefined, diarization: !!c.diar,
-    huggingface_access_token: c.hfKey || undefined,
-    align_output: true, initial_prompt: c.ctx || undefined,
-    ...(c.nspk ? { min_speakers: c.nspk, max_speakers: c.nspk } : {}),
-  };
-  const cr = await fetch(`${base}/models/${WX_MODEL}/predictions`, {
-    method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ input }),
+async function portalCall(c, caminho, opts = {}) {
+  const r = await fetch(c.ptBase.replace(/\/+$/, '') + caminho, {
+    ...opts,
+    headers: { 'x-api-key': c.ptKey,
+               ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
+               ...(opts.headers ?? {}) },
   });
-  if (!cr.ok) throw new ApiError(cr.status, await cr.text().catch(() => ''));
-  let pred = await cr.json();
+  if (!r.ok) throw new ApiError(r.status, await r.text().catch(() => ''));
+  return r.json();
+}
 
-  const ts = performance.now();
-  while (['starting', 'processing'].includes(pred.status)) {
-    await new Promise(r => setTimeout(r, 2000));
-    const el = (performance.now() - ts) / 1000;
-    prog('asr', 'Processando na GPU', null,
-      `${pred.status === 'starting' ? 'iniciando a máquina (cold start)' : 'transcrevendo'} · ${fmtDur(el)} decorridos`);
-    const pr = await fetch(`${base}/predictions/${pred.id}`, { headers: auth });
-    if (!pr.ok) throw new ApiError(pr.status, await pr.text().catch(() => ''));
-    pred = await pr.json();
+async function portalTranscribe(c) {
+  const nome = audioName || 'audio.wav';
+  // Manda o arquivo original quando existe, porque é comprimido e o portal aceita
+  // m4a, mp3, ogg, flac e wma. Sem ele (gravação de microfone, já decodificada),
+  // remonta um WAV do PCM. O portal aceita até 2 GB, então não há fatiamento.
+  const blob = sourceBlob ?? pcmToWav(audio);
+  const tipo = blob.type || 'application/octet-stream';
+  const dur = audio.length / SR;
+
+  prog('asr', 'Pedindo autorização de upload', null, '');
+  const sas = await portalCall(c, '/api/v1/uploads/sas', {
+    method: 'POST',
+    body: JSON.stringify({ filename: nome, content_type: tipo, service_id: 'transcription' }),
+  });
+
+  prog('asr', 'Enviando áudio', null, MB(blob.size));
+  const up = await fetch(sas.upload_url, {
+    method: 'PUT',
+    headers: { 'x-ms-blob-type': 'BlockBlob', 'Content-Type': tipo },
+    body: blob,
+  });
+  if (!up.ok) throw new ApiError(up.status, await up.text().catch(() => ''));
+
+  prog('asr', 'Criando pedido', null, '');
+  const pedido = await portalCall(c, '/api/v1/requests', {
+    method: 'POST',
+    body: JSON.stringify({
+      service_id: 'transcription',
+      model_id: 'whisperx',
+      config: {
+        language: c.lang || 'auto',
+        diarization: !!c.diar,
+        ...(c.diar && c.nspk ? { num_speakers: c.nspk } : {}),
+        include_timestamps: true,
+        output_format: 'json',
+      },
+      researcher_name: c.ptNome,
+      institution: c.ptInst,
+      email: c.ptEmail,
+      notes: c.ctx || null,
+      files_metadata: [{ name: nome, size_bytes: blob.size, blob_path: sas.blob_path,
+                         content_type: tipo, duration_seconds: dur }],
+      cost_estimate: c.preco ? c.preco * (dur / 60) : null,
+      accepted_terms: true,
+      research_confirmation: true,
+    }),
+  });
+  log(`Pedido ${pedido.id} criado no portal.`);
+
+  // Acompanha até sair de PENDING/APPROVED/RUNNING. O PENDING depende de um humano
+  // aprovar do outro lado, então pode durar horas: avisa uma vez e continua.
+  let visto = '';
+  for (;;) {
+    const r = await portalCall(c, `/api/v1/requests/${encodeURIComponent(pedido.id)}`);
+    if (r.status !== visto) {
+      visto = r.status;
+      log(`Portal: ${PT_FASE[r.status] ?? r.status}.`, r.status === 'PENDING' ? 'warn' : null);
+    }
+    prog('asr', PT_FASE[r.status] ?? r.status, null, `pedido ${pedido.id}`);
+    if (r.status === 'COMPLETED') return portalResultado(r, dur);
+    if (r.status === 'FAILED')   throw new Error(`O portal terminou em falha: ${r.error_message ?? 'sem detalhe'}`);
+    if (r.status === 'REJECTED') throw new Error(`O pedido foi recusado: ${r.rejection_reason ?? 'sem motivo informado'}`);
+    await new Promise(f => setTimeout(f, 5000));
   }
-  if (pred.status !== 'succeeded') throw new Error(`A execução terminou como "${pred.status}": ${pred.error ?? 'sem detalhe'}`);
+}
 
-  const segs = pred.output?.segments ?? [];
-  const turns = segs.map(s => ({
-    speaker: s.speaker ?? null, start: s.start ?? 0, end: s.end ?? s.start ?? 0, text: String(s.text ?? '').trim(),
-  })).filter(t => t.text);
-  return { turns, text: turns.map(t => t.text).join(' ') };
+// Leitura tolerante, porque o formato exato da saída do portal não foi verificado
+// contra o serviço: aceita JSON com segments (o caso bom, único que traz locutor),
+// JSON com text, ou texto corrido. Nos dois últimos o conteúdo vira um turno só, e
+// quem avisa é o run(), porque neste motor a diarização não roda localmente.
+async function portalResultado(r, dur) {
+  if (!r.result_url) throw new Error('O portal terminou sem devolver o endereço do resultado.');
+  prog('asr', 'Baixando resultado', null, '');
+  const res = await fetch(r.result_url);
+  if (!res.ok) throw new ApiError(res.status, await res.text().catch(() => ''));
+  const bruto = await res.text();
+
+  let j = null;
+  try { j = JSON.parse(bruto); } catch {}
+  const segs = j?.segments ?? j?.output?.segments ?? j?.result?.segments ?? null;
+
+  if (Array.isArray(segs) && segs.length) {
+    const turns = segs.map(s => ({
+      speaker: s.speaker ?? null, start: s.start ?? 0, end: s.end ?? s.start ?? 0,
+      text: String(s.text ?? '').trim(),
+    })).filter(t => t.text);
+    if (turns.length) return { turns, text: turns.map(t => t.text).join(' ') };
+  }
+
+  const texto = String(j?.text ?? bruto).trim();
+  return { turns: texto ? [{ speaker: null, start: 0, end: dur, text: texto }] : [], text: texto };
 }
 
 // ---- loop de repetição do Whisper --------------------------------------------
@@ -909,7 +877,10 @@ function friendly(e) {
     return e.message;
   }
   if (e.name === 'TypeError' && /fetch|network/i.test(e.message ?? ''))
-    return 'Falha de rede ou CORS. Se o motor for WhisperX, a Replicate pode não aceitar chamada direta de navegador: aponte a URL base para um proxy seu. Servidor local precisa estar no ar e responder CORS.';
+    return 'Falha de rede ou CORS. São três liberações necessárias, em dois lugares: a origem desta página ' +
+           'precisa estar na lista da API do portal, e a conta de armazenamento precisa de regras de CORS ' +
+           'para PUT (upload) e GET (resultado). Se o pedido chegou a ser criado e a falha veio no envio do ' +
+           'áudio, o que falta é a regra do Blob, não a da API.';
   // Perda de dispositivo WebGPU chega como texto interno do Dawn ("A valid external
   // Instance reference no longer exists"), que não diz nada a ninguém. É a mesma
   // armadilha do ErrorEvent vazio: falha real com mensagem sem significado.
@@ -927,28 +898,31 @@ async function run(c) {
   const t0 = performance.now(), duration = audio.length / SR;
   let tDiar = 0, tAsr = 0;
   try {
-    // As duas etapas em paralelo, como no demo oficial. A diarização roda em WASM e
-    // a transcrição local em WebGPU, então uma ocupa a CPU enquanto a outra ocupa a
-    // GPU; com motor remoto, a diarização roda enquanto a rede trabalha.
-    const pDiar = (c.diar && c.engine !== 'whisperx')
+    // No motor Navegador as duas etapas correm em paralelo, como no demo oficial: a
+    // diarização em WASM ocupa a CPU enquanto a transcrição ocupa a GPU. No Portal a
+    // diarização NÃO roda aqui — o WhisperX já devolve o locutor junto do texto, na
+    // mesma passada, e rodar de novo localmente seria trabalho jogado fora.
+    const pDiar = (c.diar && c.engine === 'local')
       ? (async () => { await loadDiarizer(); const t = performance.now();
           const s = await diarize(c.nspk); tDiar = (performance.now() - t) / 1000; return s; })()
       : Promise.resolve(null);
     const pAsr = (async () => {
       if (c.engine === 'local') await loadASR(c);
       const t = performance.now();
-      const r = c.engine === 'local' ? await localTranscribe(c)
-              : c.engine === 'whisperx' ? await whisperxTranscribe(c)
-              : await remoteTranscribe(c);
+      const r = c.engine === 'local' ? await localTranscribe(c) : await portalTranscribe(c);
       tAsr = (performance.now() - t) / 1000;
       return r;
     })();
     const [segments, res] = await Promise.all([pDiar, pAsr]);
 
     let turns, texto = res.text;
-    if (c.engine === 'whisperx') {
+    if (c.engine === 'portal') {
       turns = res.turns;
-      if (!turns.length) log('O WhisperX não devolveu segmentos.', 'warn');
+      if (!turns.length) log('O portal não devolveu nenhum trecho de fala.', 'warn');
+      else if (c.diar && turns.every(t => t.speaker == null))
+        log('A diarização estava ligada, mas o portal não marcou locutor em nenhum trecho. ' +
+            'Confira se o serviço devolve JSON com segments[].speaker: em texto corrido essa ' +
+            'informação não existe, e o app não tem como recuperá-la.', 'warn');
     } else if (res.words?.length) {
       const limpo = dropLoops(res.words);
       if (limpo.length < res.words.length)
@@ -1055,39 +1029,24 @@ function limparProgresso() {
 }
 
 // ---- configuração persistida ------------------------------------------------
-const LS = 'webgpu-transcribe.settings';
-// Preços de tabela em US$ por minuto de áudio, conferidos manualmente e sujeitos a
-// desatualizar. O usuário pode sobrescrever em configurações avançadas.
-const PRECO = {
-  'openai|whisper-1': 0.006, 'openai|gpt-4o-transcribe': 0.006, 'openai|gpt-4o-mini-transcribe': 0.003,
-  'groq|whisper-large-v3-turbo': 0.000667, 'groq|whisper-large-v3': 0.00185,
-  'azure|*': 0.006, 'custom|*': 0, 'whisperx|*': 0.0058,
-};
-const PROVIDERS = {
-  openai: { base: 'https://api.openai.com/v1', chave: true,
-    ajuda: 'Chave em platform.openai.com. O whisper-1 devolve timestamps por palavra, que a diarização local usa. Os modelos gpt-4o-transcribe são mais novos mas só devolvem texto corrido, então a separação de falantes não funciona com eles.' },
-  groq: { base: 'https://api.groq.com/openai/v1', chave: true,
-    ajuda: 'Chave em console.groq.com. É a opção mais barata e rápida entre as APIs, e devolve timestamps por palavra.' },
-  azure: { chave: true,
-    ajuda: 'Preencha o endpoint do seu recurso, o nome do deployment do Whisper e a api-version. Use uma versão preview: as GA datadas não devolvem timestamps por palavra e degradam a diarização.' },
-  custom: { chave: false,
-    ajuda: 'Qualquer servidor que exponha POST /audio/transcriptions no formato da OpenAI: speaches, faster-whisper-server, LocalAI, whisper.cpp server. O Ollama não faz transcrição de áudio, então use um desses ao lado dele.' },
-};
+// Chave nova de propósito: a versão anterior guardava os motores openai/groq/azure/
+// custom/whisperx e um preço em dólar. Nada disso migra para dois motores e preço em
+// real, então o estado antigo é simplesmente ignorado em vez de convertido.
+const LS = 'webgpu-transcribe.settings.v2';
+// Preço de tabela do portal, em R$ por minuto de áudio. Vem do próprio catálogo de
+// serviços dele (~R$ 0,03/min no whisperx) e desatualiza sozinho, então o usuário
+// pode sobrescrever em configurações avançadas.
+const PRECO_PORTAL = 0.03;
 const DEFAULTS = {
   engine: 'local', model: 'onnx-community/whisper-base_timestamped', device: 'webgpu',
-  lang: 'pt', diar: true, nspk: 0, ctx: '', provider: 'openai', usdbrl: 5.50, preco: null, dec: 'auto',
-  openai: { key: '', model: 'whisper-1' },
-  groq:   { key: '', model: 'whisper-large-v3-turbo' },
-  // GA datadas (2024-06-01, 2024-10-21) não aceitam timestamp_granularities nem devolvem words.
-  azure:  { key: '', endpoint: '', deployment: 'whisper', version: '2025-01-01-preview' },
-  custom: { key: '', base: 'http://localhost:8000/v1', model: 'Systran/faster-whisper-large-v3' },
-  whisperx: { key: '', hf: '', base: 'https://api.replicate.com/v1' },
+  lang: 'pt', diar: true, nspk: 0, ctx: '', preco: null, dec: 'auto',
+  portal: { base: '', key: '', nome: '', inst: '', email: '' },
 };
 let saved = {};
 try { saved = JSON.parse(localStorage.getItem(LS) ?? '{}') || {}; } catch {}
 let S = { ...DEFAULTS, ...saved };
-for (const k of ['openai','groq','azure','custom','whisperx']) S[k] = { ...DEFAULTS[k], ...(S[k] ?? {}) };
-if (/^\d{4}-\d{2}-\d{2}$/.test(S.azure.version)) S.azure.version = DEFAULTS.azure.version;
+S.portal = { ...DEFAULTS.portal, ...(S.portal ?? {}) };
+if (S.engine !== 'local' && S.engine !== 'portal') S.engine = 'local';
 const save = () => localStorage.setItem(LS, JSON.stringify(S));
 
 // Tamanho real do download por modelo e backend, conferido na API do HuggingFace
@@ -1118,7 +1077,10 @@ const RATE_PADRAO = {
   'asr|onnx-community/whisper-small_timestamped|webgpu': 2.1,
   'asr|onnx-community/whisper-medium_timestamped|webgpu': 1.2,
   'asr|onnx-community/whisper-large-v3-turbo_timestamped|webgpu': 1.0,
-  wasm: 0.25, api: 25, whisperx: 30,
+  // O 4 do portal é chute grosseiro: mede a fila e a aprovação junto com a GPU, e
+  // o cold start do Container App sozinho vai de 2 a 15 min. Depois da primeira
+  // execução a vazão real medida substitui isto.
+  wasm: 0.25, portal: 4,
 };
 function learnRate(key, audioS, wallS) {
   if (wallS < 1 || audioS < 5) return;
@@ -1126,36 +1088,25 @@ function learnRate(key, audioS, wallS) {
   localStorage.setItem(LSR, JSON.stringify(RATES));
 }
 const rateKey = (stage, c) => stage === 'diar' ? 'diar'
-  : c.engine === 'local' ? `asr|${c.model}|${c.device}`
-  : c.engine === 'whisperx' ? 'whisperx' : `api|${c.provider}|${c.rmodel}`;
+  : c.engine === 'local' ? `asr|${c.model}|${c.device}` : 'portal';
 function rateOf(stage, c) {
   const k = rateKey(stage, c);
   if (RATES[k]) return { r: RATES[k], aprendida: true };
   if (stage === 'diar') return { r: RATE_PADRAO.diar, aprendida: false };
-  if (c.engine === 'whisperx') return { r: RATE_PADRAO.whisperx, aprendida: false };
-  if (c.engine === 'remote') return { r: RATE_PADRAO.api, aprendida: false };
+  if (c.engine === 'portal') return { r: RATE_PADRAO.portal, aprendida: false };
   const base = RATE_PADRAO[`asr|${c.model}|webgpu`] ?? 6;
   return { r: c.device === 'webgpu' ? base : base * RATE_PADRAO.wasm, aprendida: false };
 }
 
-function urlFor(p) {
-  if (p === 'azure')
-    return `${S.azure.endpoint.replace(/\/+$/, '')}/openai/deployments/${encodeURIComponent(S.azure.deployment)}/audio/transcriptions?api-version=${encodeURIComponent(S.azure.version)}`;
-  const base = p === 'custom' ? S.custom.base.replace(/\/+$/, '') : PROVIDERS[p].base;
-  return base + '/audio/transcriptions';
-}
 function cfg() {                                   // tudo que o worker precisa, num objeto só
-  const p = S.provider;
-  const rmodel = p === 'azure' ? S.azure.deployment : (S[p]?.model ?? '').trim();
-  const precoTab = S.engine === 'whisperx' ? PRECO['whisperx|*']
-    : S.engine === 'local' ? 0 : (PRECO[`${p}|${rmodel}`] ?? PRECO[`${p}|*`] ?? 0);
   const c = {
     engine: S.engine, model: S.model, device: S.device, dec: S.dec, lang: S.lang,
     diar: S.diar, nspk: +S.nspk || 0, ctx: (S.ctx ?? '').trim(),
-    provider: p, rmodel, key: (S[p]?.key ?? '').trim(),
-    preco: S.preco == null || S.preco === '' ? precoTab : +S.preco,
-    url: S.engine === 'remote' ? urlFor(p) : null,
-    wxKey: S.whisperx.key, hfKey: S.whisperx.hf, wxBase: S.whisperx.base,
+    preco: S.engine === 'local' ? 0
+         : (S.preco == null || S.preco === '' ? PRECO_PORTAL : +S.preco),
+    ptBase: (S.portal.base ?? '').trim(), ptKey: (S.portal.key ?? '').trim(),
+    ptNome: (S.portal.nome ?? '').trim(), ptInst: (S.portal.inst ?? '').trim(),
+    ptEmail: (S.portal.email ?? '').trim(),
     tamMB: tamMB(S.model, S.device),
   };
   c.taxa = rateOf('asr', c).r;
@@ -1195,15 +1146,12 @@ function podeAvancar(de) {
         'O whisper-medium (1,6 GB) é o maior que deve caber. Se quiser tentar o turbo mesmo assim, ' +
         'clique em Próximo de novo.', $('model'));
     }
-    if (c.engine === 'remote') {
-      if (PROVIDERS[c.provider].chave && !c.key) return aviso('Informe a API key do provedor.', $('apiKey'));
-      if (c.provider === 'azure' && (!S.azure.endpoint || !S.azure.deployment)) return aviso('Preencha endpoint e deployment do Azure.', $('azEndpoint'));
-      if (c.provider === 'custom' && !/^https?:\/\//.test(S.custom.base)) return aviso('Informe a URL base do servidor.', $('baseUrl'));
-      if (c.provider !== 'azure' && !c.rmodel) return aviso('Informe o modelo.', $('rModel'));
-    }
-    if (c.engine === 'whisperx') {
-      if (!S.whisperx.key) return aviso('Informe o token da Replicate.', $('wxKey'));
-      if (c.diar && !S.whisperx.hf) return aviso('O WhisperX exige o token do HuggingFace para diarizar.', $('hfKey'));
+    if (c.engine === 'portal') {
+      if (!/^https?:\/\//.test(c.ptBase)) return aviso('Informe a URL base do portal.', $('ptBase'));
+      if (!c.ptKey) return aviso('Informe a chave de API do portal.', $('ptKey'));
+      if (!c.ptNome) return aviso('Informe o seu nome: o portal exige em cada pedido.', $('ptNome'));
+      if (!c.ptInst) return aviso('Informe a instituição: o portal exige em cada pedido.', $('ptInst'));
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(c.ptEmail)) return aviso('Informe um e-mail válido: o portal exige em cada pedido.', $('ptEmail'));
     }
   }
   if (de === 3 && !audioDur) return aviso('Carregue um áudio antes de continuar.');
@@ -1225,22 +1173,15 @@ function marcarEngine() {
 function syncCfg() {
   $('lang').value = S.lang; $('model').value = S.model; $('device').value = S.device;
   $('diar').checked = S.diar; $('nspk').value = S.nspk; $('ctx').value = S.ctx;
-  $('provider').value = S.provider; $('usdbrl').value = S.usdbrl; $('dec').value = S.dec;
+  $('dec').value = S.dec;
   $('preco').value = S.preco ?? '';
-  $('preco').placeholder = String(cfg().preco);
-  const p = S.provider;
-  $('apiKey').value = S[p].key ?? ''; $('rModel').value = S[p].model ?? '';
-  $('rModel').setAttribute('list', 'dl-' + p);
-  $('baseUrl').value = S.custom.base;
-  $('azEndpoint').value = S.azure.endpoint; $('azDeployment').value = S.azure.deployment; $('azVersion').value = S.azure.version;
-  $('wxKey').value = S.whisperx.key; $('hfKey').value = S.whisperx.hf; $('wxBase').value = S.whisperx.base;
-  $('h-prov').textContent = PROVIDERS[p].ajuda;
-  const local = S.engine === 'local', rem = S.engine === 'remote', wx = S.engine === 'whisperx';
+  $('preco').placeholder = String(PRECO_PORTAL);
+  $('ptBase').value = S.portal.base; $('ptKey').value = S.portal.key;
+  $('ptNome').value = S.portal.nome; $('ptInst').value = S.portal.inst;
+  $('ptEmail').value = S.portal.email;
+  const local = S.engine === 'local';
   $('f-localmodel').hidden = !local; $('f-device').hidden = !local;
-  $('f-remote').hidden = !rem; $('f-wx').hidden = !wx;
-  $('f-base').hidden = !(rem && p === 'custom');
-  $('f-endpoint').hidden = $('f-deployment').hidden = $('f-apiver').hidden = !(rem && p === 'azure');
-  $('f-rmodel').hidden = !(rem && p !== 'azure');
+  $('f-portal').hidden = local;
   $('nspk').disabled = !S.diar;
   atualizaTamanho();
 }
@@ -1251,19 +1192,13 @@ function atualizaTamanho() {
 function captureCfg() {
   S.lang = $('lang').value; S.model = $('model').value; S.device = $('device').value;
   S.diar = $('diar').checked; S.nspk = $('nspk').value; S.ctx = $('ctx').value;
-  S.provider = $('provider').value; S.usdbrl = +$('usdbrl').value || DEFAULTS.usdbrl; S.dec = $('dec').value;
+  S.dec = $('dec').value;
   S.preco = $('preco').value === '' ? null : +$('preco').value;
-  const p = S.provider;
-  S[p].key = $('apiKey').value.trim();
-  if (p !== 'azure') S[p].model = $('rModel').value.trim();
-  S.custom.base = $('baseUrl').value.trim();
-  S.azure.endpoint = $('azEndpoint').value.trim(); S.azure.deployment = $('azDeployment').value.trim();
-  S.azure.version = $('azVersion').value.trim();
-  S.whisperx.key = $('wxKey').value.trim(); S.whisperx.hf = $('hfKey').value.trim();
-  S.whisperx.base = $('wxBase').value.trim();
+  S.portal.base = $('ptBase').value.trim(); S.portal.key = $('ptKey').value.trim();
+  S.portal.nome = $('ptNome').value.trim(); S.portal.inst = $('ptInst').value.trim();
+  S.portal.email = $('ptEmail').value.trim();
 }
 document.querySelector('section[data-step="2"]').addEventListener('input', e => {
-  if (e.target.id === 'provider') { S.provider = $('provider').value; save(); syncCfg(); return; }
   captureCfg(); save();
   atualizaTamanho();                               // modelo e backend mudam o download
   if (e.target.id === 'diar') syncCfg();
@@ -1377,8 +1312,8 @@ const aoReceber = e => {
     names = {}; lastTurns = d.turns; lastSecs = d.secs; lastCobertura = d.cobertura ?? 1;
     registrarExecucao(c, d);
     result = {
-      file: audioName, engine: c.engine, ...(c.engine === 'remote' ? { provider: c.provider } : {}),
-      model: c.engine === 'local' ? c.model : c.engine === 'whisperx' ? 'victor-upmeet/whisperx' : c.rmodel,
+      file: audioName, engine: c.engine,
+      model: c.engine === 'local' ? c.model : 'whisperx',
       language: c.lang || 'auto', duration: d.duration, text: d.texto, turns: d.turns,
     };
     render();
@@ -1484,39 +1419,40 @@ function estimar() {
   const partes = [];
   let algumChute = false;
   let tDiar = 0, tAsr = 0;
-  if (c.diar && c.engine !== 'whisperx') {
+  if (c.diar && c.engine === 'local') {
     const { r, aprendida } = rateOf('diar', c);
     tDiar = dur / r; partes.push({ nome: 'Diarização (local, em paralelo)', s: tDiar, aprendida });
     algumChute ||= !aprendida;
   }
   const { r, aprendida } = rateOf('asr', c);
   tAsr = dur / r;
-  partes.push({ nome: c.engine === 'local' ? 'Transcrição (navegador)' : 'Transcrição (nuvem)', s: tAsr, aprendida });
+  partes.push({ nome: c.engine === 'local' ? 'Transcrição (navegador)'
+    : 'Transcrição e diarização (portal)', s: tAsr, aprendida });
   algumChute ||= !aprendida;
   // as duas rodam em paralelo, então o tempo total é o da mais lenta
   const total = Math.max(tDiar, tAsr);
-  const custoUSD = c.engine === 'local' ? 0 : c.preco * (dur / 60);
-  return { dur, partes, total, custoUSD, algumChute, c, paralelo: tDiar > 0 };
+  const custoBRL = c.engine === 'local' ? 0 : c.preco * (dur / 60);
+  return { dur, partes, total, custoBRL, algumChute, c, paralelo: tDiar > 0 };
 }
 function renderEst() {
-  const { dur, partes, total, custoUSD, algumChute, c, paralelo } = estimar();
-  const nomeMotor = c.engine === 'local' ? `Navegador · ${c.model.split('/')[1].replace('_timestamped','')} · ${c.device.toUpperCase()}`
-    : c.engine === 'whisperx' ? 'WhisperX na Replicate (GPU)' : `API ${c.provider} · ${c.rmodel}`;
-  const brl = custoUSD * (S.usdbrl || 0);
+  const { dur, partes, total, custoBRL, algumChute, c, paralelo } = estimar();
+  const nomeMotor = c.engine === 'local'
+    ? `Navegador · ${c.model.split('/')[1].replace('_timestamped','')} · ${c.device.toUpperCase()}`
+    : 'Portal do LabDados · WhisperX em GPU';
   $('est').innerHTML = `
     <p class="kv">Motor: <b>${esc(nomeMotor)}</b> · 1 arquivo · ${fmtDur(dur)} de áudio</p>
     <p class="kv" style="margin-top:12px"><b>Tempo estimado:</b> ${fmtDur(total)}</p>
-    <p class="kv"><b>Custo estimado:</b> ${custoUSD ? `US$ ${custoUSD.toFixed(3)}${brl ? ` (R$ ${brl.toFixed(2)})` : ''}` : 'R$ 0,00 — roda na sua máquina'}</p>
+    <p class="kv"><b>Custo estimado:</b> ${custoBRL ? `R$ ${custoBRL.toFixed(2).replace('.', ',')}` : 'R$ 0,00 — roda na sua máquina'}</p>
     <p class="help">${algumChute
       ? 'Ainda não há histórico para esta configuração, então o tempo é um chute inicial. Depois da primeira execução o app passa a usar a velocidade real medida na sua máquina.'
       : 'Tempo calculado a partir da velocidade real medida nas suas execuções anteriores com esta configuração.'}
-      ${custoUSD ? 'O custo usa o preço de tabela do provedor, que pode estar desatualizado, e ignora cold start. Confira antes de rodar volume grande.' : ''}</p>
+      ${custoBRL ? 'O custo usa o preço de tabela do portal, que pode estar desatualizado, e ignora cold start e fila de aprovação. A estimativa de tempo também não tem como prever quanto o pedido espera por aprovação.' : ''}</p>
     <details style="margin-top:12px"><summary>Detalhes do cálculo</summary>
       <table style="font-size:13px;border-collapse:collapse;margin-top:8px">
         ${partes.map(p => `<tr><td style="padding:3px 18px 3px 0">${esc(p.nome)}</td>
           <td style="padding:3px 18px 3px 0"><b>${fmtDur(p.s)}</b></td>
           <td style="color:var(--mut)">${p.aprendida ? 'velocidade medida' : 'estimativa inicial'} · ${(dur / p.s).toFixed(1)}× tempo real</td></tr>`).join('')}
-        ${custoUSD ? `<tr><td style="padding:3px 18px 3px 0">Preço</td><td colspan="2">US$ ${c.preco}/min × ${(dur / 60).toFixed(1)} min</td></tr>` : ''}
+        ${custoBRL ? `<tr><td style="padding:3px 18px 3px 0">Preço</td><td colspan="2">R$ ${c.preco}/min × ${(dur / 60).toFixed(1)} min</td></tr>` : ''}
       </table>
       <p class="help">${paralelo ? 'As duas etapas rodam ao mesmo tempo, então o total é o da mais lenta, não a soma. ' : ''}O download dos modelos na primeira execução não entra na conta e pode levar alguns minutos.</p>
     </details>`;
@@ -1525,10 +1461,10 @@ function renderResumo() {
   const { c } = estimar();
   $('resumo').innerHTML = `
     <p class="kv"><b>Arquivo:</b> ${esc(audioName)} (${fmtDur(audioDur)})</p>
-    <p class="kv"><b>Motor:</b> ${c.engine === 'local' ? 'Navegador, offline' : c.engine === 'whisperx' ? 'WhisperX na Replicate' : `API ${c.provider}`}</p>
+    <p class="kv"><b>Motor:</b> ${c.engine === 'local' ? 'Navegador, offline' : 'Portal do LabDados'}</p>
     <p class="kv"><b>Idioma:</b> ${$('lang').selectedOptions[0].textContent}</p>
     <p class="kv"><b>Diarização:</b> ${c.diar ? (c.nspk ? `ligada, ${c.nspk} falantes` : 'ligada, número de falantes automático') : 'desligada'}</p>
-    ${c.engine !== 'local' ? '<p class="kv warn">O áudio será enviado ao provedor escolhido.</p>' : ''}`;
+    ${c.engine !== 'local' ? `<p class="kv warn">O áudio será enviado ao portal em ${esc(c.ptBase)} e ficará aguardando aprovação lá.</p>` : ''}`;
 }
 
 // ---- execução -----------------------------------------------------------------
@@ -1556,8 +1492,9 @@ let HIST = [];
 try { HIST = JSON.parse(localStorage.getItem(LSH) ?? '[]') || []; } catch {}
 let lastCobertura = 1;
 
-const nomeCurto = c => c.engine === 'local' ? c.model.split('/')[1].replace('_timestamped', '') + ' · ' + c.device
-  : c.engine === 'whisperx' ? 'WhisperX' : c.provider + ' · ' + c.rmodel;
+const nomeCurto = c => c.engine === 'local'
+  ? c.model.split('/')[1].replace('_timestamped', '') + ' · ' + c.device
+  : 'portal · whisperx';
 
 function registrarExecucao(c, d) {
   const palavras = d.turns.reduce((a, t) => a + (t.text.trim() ? t.text.trim().split(/\s+/).length : 0), 0);
@@ -1662,8 +1599,7 @@ $('json').onclick = () => dl(baseName() + '.json', JSON.stringify({
 }, null, 2), 'application/json');
 
 // ---- init ---------------------------------------------------------------------
-$('c-remote').textContent = `~US$ ${PRECO['openai|whisper-1']}/min (OpenAI) a US$ ${PRECO['groq|whisper-large-v3-turbo']}/min (Groq)`;
-$('c-wx').textContent = `~US$ ${PRECO['whisperx|*']}/min`;
+$('c-portal').textContent = `~R$ ${PRECO_PORTAL.toFixed(2).replace('.', ',')}/min`;
 // Em file:// a origem é opaca e um module worker por Blob não carrega: ele morre com
 // ErrorEvent vazio, que é indistinguível de morte por memória. Avisa antes de tentar.
 marcarEngine(); syncCfg(); irPara(1);
