@@ -69,6 +69,8 @@ As liberações 2 e 3 não têm teste equivalente por fora, porque dependem de u
 
 Os modelos são baixados uma vez do HuggingFace e ficam no cache do navegador, então depois disso funciona sem internet.
 
+O app lê o hardware da máquina (placa de vídeo, suporte a fp16, memória, núcleos) e mostra no passo 2 uma sugestão de modelo e backend, aplicada sozinha na primeira visita. A leitura acontece só no navegador e nada é enviado a lugar nenhum.
+
 | Modelo Whisper | Download em WebGPU | Velocidade medida (RTX 3060) |
 |---|---|---|
 | tiny | 114 MB | — |

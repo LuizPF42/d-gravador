@@ -148,6 +148,7 @@ Não foi possível testar WebGPU fora do navegador, então não se sabe se `q4` 
 - **A chave do `localStorage` virou `.v2`** ao cortar os motores. O estado antigo guardava provedores que não existem mais e preço em dólar, e converter isso não valia; a chave nova simplesmente ignora o que havia.
 - **Concorrência**: flag `running` guarda `decode`, `loadUrl` e o botão de execução; iniciar com gravação em curso é recusado.
 - `log()` faz `append` de nó, nunca `innerHTML +=`, porque `#log` é live region.
+- **Detecção de hardware e sugestão de configuração** (passo 2, desde 30/08/2026): `lerSpecs()` lê o adapter WebGPU (`shader-f16`, `isFallbackAdapter`, vendor), `deviceMemory`, núcleos e cota de cache, tudo local. `sugerirCfg()` só codifica as medições deste arquivo: small como padrão em GPU, base em WASM, medium nunca, turbo mencionado como experimento apenas quando a placa declara `shader-f16` (que o par fp16+fp16 exige). Na primeira visita, sem estado salvo, a sugestão é aplicada sozinha; depois disso só pelo botão, escolha da pessoa nunca é sobrescrita. `isFallbackAdapter` é tratado como "sem GPU" e também desabilita a opção WebGPU, porque SwiftShader é mais lento que o WASM. Sinal ausente (Firefox e Safari não têm `deviceMemory`) vira "desconhecido" com sugestão conservadora, nunca erro. Smoke test em Chromium headless (sem GPU) passou: detecção, auto-aplicação na primeira visita e o ciclo do botão.
 
 ## Parakeet como motor rápido: o que já foi investigado (09/08/2026)
 
@@ -186,7 +187,7 @@ Servir com `py -m http.server 8099` (o `python` na máquina dele é o atalho vaz
 3. Motor `portal`: enquanto a CORS não for liberada, o teste possível é conferir que a falha aparece como mensagem do `friendly()` apontando as três liberações, e não como erro cru.
 4. Diarização ligada com `nspk=0` e com `nspk=2` num áudio de duas pessoas; renomear locutor; os 4 exports.
 5. Áudio longo (30 min ou mais): a aba não trava e a barra progride nas duas etapas.
-6. Máquina sem WebGPU: aviso no passo 2 e opção desabilitada.
+6. Máquina sem WebGPU: aviso no passo 2, opção desabilitada e o bloco "Sugestão para esta máquina" apontando base em WASM. Em máquina com GPU, o bloco deve dizer se há fp16 e o botão "Aplicar sugestão" deve aparecer só quando a escolha atual diverge da sugerida.
 7. Durante uma execução, arrastar arquivo, Enter no campo de URL e gravar não interferem.
 8. **Regressão de qualidade**: rodar o clipe sintético de 2 min (receita em "Qualidade medida contra gabarito") e conferir contra os números da tabela. O small deve dar ~2% de erro, cobertura de palavras em 100%, 16 turnos e nenhum aviso. Qualquer aviso de cobertura ou de tempo fora de ordem ali é regressão.
 

@@ -160,6 +160,14 @@ node servir.mjs</code></pre>
         <p class="help" id="h-gpu">WebGPU usa a placa de vídeo e é várias vezes mais rápido. WASM roda na CPU e serve de reserva.</p>
       </div>
 
+      <div class="field" id="f-sugestao" hidden>
+        <label class="top">Sugestão para esta máquina</label>
+        <p class="help" id="h-detect">Lendo o hardware deste navegador…</p>
+        <p class="help" id="h-sug"></p>
+        <button class="ghost" id="aplicarSug" hidden>Aplicar sugestão</button>
+        <p class="help">A leitura acontece só aqui no navegador e nada é enviado a lugar nenhum. Sinais que o navegador não expõe aparecem como desconhecidos, e aí a sugestão fica conservadora.</p>
+      </div>
+
       <div id="f-portal" hidden>
         <div class="field">
           <label class="top" for="ptBase">URL base do portal</label>
@@ -1197,6 +1205,7 @@ function syncCfg() {
   $('ptEmail').value = S.portal.email;
   const local = S.engine === 'local';
   $('f-localmodel').hidden = !local; $('f-device').hidden = !local;
+  $('f-sugestao').hidden = !local;
   $('f-portal').hidden = local;
   $('nspk').disabled = !S.diar;
   atualizaTamanho();
@@ -1217,18 +1226,100 @@ function captureCfg() {
 document.querySelector('section[data-step="2"]').addEventListener('input', e => {
   captureCfg(); save();
   atualizaTamanho();                               // modelo e backend mudam o download
+  renderSugestao();                                // o botão some quando a escolha já é a sugerida
   if (e.target.id === 'diar') syncCfg();
 });
 
-// ---- WebGPU -----------------------------------------------------------------
+// ---- hardware e sugestão de configuração ------------------------------------
+// Tudo lido localmente; nada sai do navegador. Cada sinal pode faltar
+// (deviceMemory e o detalhe do adapter são só Chromium, e o vendor pode vir
+// genérico por privacidade), então ausência vira "desconhecido" e a sugestão
+// fica conservadora em vez de quebrar.
+const SPECS = { gpu: false, fallback: false, f16: false, vendor: '', arquit: '',
+  ram: navigator.deviceMemory ?? null, nucleos: navigator.hardwareConcurrency || null, quotaMB: null };
+let specsLidos = false;
+async function lerSpecs() {
+  try {
+    const ad = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
+    if (ad) {
+      SPECS.gpu = true;
+      // isFallbackAdapter é o caso traiçoeiro: WebGPU "existe" mas roda em
+      // software (SwiftShader), pior que a própria CPU em WASM.
+      SPECS.fallback = !!ad.isFallbackAdapter;
+      SPECS.f16 = !!(ad.features && ad.features.has('shader-f16'));
+      const info = ad.info ?? await ad.requestAdapterInfo?.().catch(() => null);
+      SPECS.vendor = info?.vendor ?? ''; SPECS.arquit = info?.architecture ?? '';
+    }
+  } catch {}
+  try { const e = await navigator.storage?.estimate?.(); if (e?.quota) SPECS.quotaMB = Math.round(e.quota / 1048576); } catch {}
+  specsLidos = true;
+}
+
+// As regras vêm das medições registradas no CLAUDE.md, não de intuição: small
+// como padrão em GPU porque foi o melhor contra gabarito; o medium nunca é
+// sugerido porque perde blocos de texto; o turbo só aparece como experimento
+// quando a placa declara shader-f16, que o par fp16+fp16 dele exige.
+function sugerirCfg() {
+  const semGpu = !SPECS.gpu || SPECS.fallback;
+  const s = {
+    device: semGpu ? 'wasm' : 'webgpu',
+    model: semGpu ? 'onnx-community/whisper-base_timestamped' : 'onnx-community/whisper-small_timestamped',
+    notas: [],
+  };
+  if (!SPECS.gpu) s.notas.push('Sem WebGPU a transcrição roda na CPU, então modelo pequeno; para qualidade alta, prefira o motor Portal.');
+  else if (SPECS.fallback) s.notas.push('O WebGPU daqui é emulado em software, mais lento que a própria CPU, então vale o mesmo que não ter placa: modelo pequeno em WASM, e o motor Portal para qualidade alta.');
+  else {
+    s.notas.push('O small é o melhor equilíbrio medido: quase a velocidade do base com muito menos erro.');
+    if (SPECS.f16) s.notas.push('A placa declara fp16, então o large-v3-turbo (1,6 GB) é um experimento possível' +
+      (SPECS.ram != null && SPECS.ram < 8 ? ', mas com pouca memória o carregamento pode falhar.' : '.'));
+    else s.notas.push('A placa não declara fp16 (shader-f16), e sem isso o large-v3-turbo não deve funcionar: fique no small, ou use o motor Portal.');
+  }
+  if (SPECS.ram != null && SPECS.ram <= 4) s.notas.push(`O navegador reporta ${SPECS.ram} GB de memória: feche abas pesadas durante a execução.`);
+  const tam = tamMB(s.model, s.device);
+  if (SPECS.quotaMB != null && tam && SPECS.quotaMB < tam)
+    s.notas.push(`O espaço de cache reportado (${SPECS.quotaMB} MB) é menor que o download, então o modelo pode baixar de novo a cada uso.`);
+  return s;
+}
+
+function renderSugestao() {
+  if (!specsLidos) return;
+  const det = [];
+  if (SPECS.gpu && !SPECS.fallback) {
+    const nome = [SPECS.vendor, SPECS.arquit].filter(Boolean).join(' ');
+    det.push(`placa de vídeo${nome ? ' ' + nome : ''} com WebGPU, fp16 ${SPECS.f16 ? 'sim' : 'não'}`);
+  } else det.push(SPECS.fallback ? 'WebGPU só emulado em software' : 'sem WebGPU');
+  det.push(SPECS.ram == null ? 'memória desconhecida'
+    : `memória ${SPECS.ram >= 8 ? 'de 8 GB ou mais' : `de ${SPECS.ram} GB`}`);
+  if (SPECS.nucleos) det.push(`${SPECS.nucleos} núcleos de CPU`);
+  $('h-detect').textContent = `Detectado: ${det.join('; ')}.`;
+  const s = sugerirCfg();
+  const nomeModelo = s.model.split('/')[1].replace('_timestamped', '');
+  $('h-sug').innerHTML = `<b>Sugestão: ${esc(nomeModelo)} em ${s.device === 'webgpu' ? 'WebGPU' : 'WASM (CPU)'}.</b> ${s.notas.map(esc).join(' ')}`;
+  $('aplicarSug').hidden = S.model === s.model && S.device === s.device;
+}
+$('aplicarSug').addEventListener('click', () => {
+  const s = sugerirCfg();
+  S.model = s.model; S.device = s.device; save(); syncCfg(); renderSugestao();
+});
+
 (async () => {
+  const primeiraVisita = !Object.keys(saved).length;
+  await lerSpecs();
   const cai = msg => {
     $('h-gpu').innerHTML = `<span class="warn">${msg}</span> A transcrição vai rodar em WASM (CPU), bem mais devagar.`;
     $('device').querySelector('option[value=webgpu]').disabled = true;
     if (S.device === 'webgpu') { S.device = 'wasm'; $('device').value = 'wasm'; save(); }
   };
-  if (!navigator.gpu) return cai('WebGPU indisponível neste navegador.');
-  if (!await navigator.gpu.requestAdapter().catch(() => null)) cai('WebGPU sem adaptador de vídeo.');
+  if (!SPECS.gpu) cai(navigator.gpu ? 'WebGPU sem adaptador de vídeo.' : 'WebGPU indisponível neste navegador.');
+  else if (SPECS.fallback) cai('WebGPU presente, mas emulado em software, sem placa de vídeo utilizável.');
+  // Primeira visita, sem escolha salva: aplica a sugestão em silêncio, porque o
+  // padrão de fábrica existe para máquina desconhecida e a detecção conhece esta.
+  // Quem já mexeu em qualquer configuração nunca é sobrescrito.
+  if (primeiraVisita) {
+    const s = sugerirCfg();
+    S.model = s.model; S.device = s.device; save(); syncCfg();
+  }
+  renderSugestao();
 })();
 
 // ---- worker ------------------------------------------------------------------
