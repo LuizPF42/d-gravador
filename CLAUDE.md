@@ -10,7 +10,7 @@ O motor `portal` **nunca foi executado contra o serviço**, e não é possível 
 
 Aberto, em ordem de valor:
 
-1. ~~Comparar small e turbo~~ — feito em 09/08/2026. O **turbo travou** no teste: exige encoder fp32 de 2,4 GB, baixa tudo e congela na criação da sessão, com 2,7 GB residentes e CPU parada em 5s por mais de dois minutos. Continua na lista, com aviso, porque o limite é entre 1,6 GB (medium, que carrega) e 2,7 GB, e vale a pessoa tentar na própria máquina. O **small é o teto prático e deve ser o padrão de uso**: medido na RTX 3060, 2,1× tempo real contra 2,2× do base, isto é, mesma velocidade com qualidade melhor. Para qualidade de large-v3, usar o motor `portal`.
+1. ~~Comparar small e turbo~~ — feito em 09/08/2026. O **turbo travou** no teste: exige encoder fp32 de 2,4 GB, baixa tudo e congela na criação da sessão, com 2,7 GB residentes e CPU parada em 5s por mais de dois minutos. Continua na lista, com aviso, porque o limite é entre 1,6 GB (medium, que carrega) e 2,7 GB, e vale a pessoa tentar na própria máquina. O **small é o teto prático e deve ser o padrão de uso**: medido na RTX 3060, 2,1× tempo real contra 2,2× do base, isto é, mesma velocidade com qualidade melhor. Para qualidade de large-v3, usar o motor `portal`. **Atualização em 30/08/2026**: o turbo em WebGPU passou a carregar **encoder fp16 + decoder fp16** (1,27 GB + 344 MB, contra os 2,7 GB do fp32 que estouravam a montagem da sessão), com a biblioteca subida de 3.7.6 para **3.8.1**. A combinação vem de reprodução do próprio repositório `whisper-large-v3-turbo_timestamped` funcionando com transcrição e timestamps corretos em WebGPU (transformers.js#1590) — o teste local de fp16 que falhou era em whisper-base e com decoder q4, condição diferente. **Ainda não foi validado nesta máquina**; o aviso do passo 2 diz isso. Na CPU (WASM) o turbo segue fp32 e segue travando.
 2. ~~medium com timestamps errados~~ — confirmado, mitigado e **medido contra gabarito** em 09/08/2026. O medium devolve timestamp degenerado em algumas janelas e o `buildTurns` **descartava** essas palavras: numa reunião de 38 min isso apagou 322s, 22% do áudio, em 15 lacunas, com frases cortadas no meio da palavra e turnos de duração zero em múltiplos de 20s, que é o passo da janela. Agora `preencherTempos()` interpola em vez de descartar. **A dúvida que estava aberta foi respondida: a interpolação NÃO recupera o texto.** Num clipe de 2 min com verdade conhecida o medium entregou 190 das 293 palavras, 65%, com um bloco contíguo de **55 palavras** desaparecido — os tempos foram preenchidos e a linha do tempo ficou contínua e plausível, mas as palavras não voltaram porque nunca chegaram em `out.chunks`. Isso agora é medido sozinho a cada execução, ver cobertura em duas checagens. **Consequência prática: o medium não deve ser usado**, e cabe um aviso duro no seletor ou a remoção dele da lista.
 
 3. ~~Replicate aceita chamada de navegador?~~ — **respondido em 10/08/2026: não.** Sondagem de preflight em `api.replicate.com/v1/predictions` devolve `200` com **nenhum** cabeçalho `access-control-*`, com origem `null` e com `http://localhost:8099`. Não é lista fechada, é ausência total, então nenhuma origem funciona e hospedar a página em domínio próprio não resolve. Só um proxy resolveria. O motor foi removido junto com os outros.
@@ -19,7 +19,7 @@ Aberto, em ordem de valor:
 
 Áudios de teste da pessoa: duas reuniões reais de ~38 min, duas vozes cada, gravadas no Zoom e guardadas fora do repositório. Mais o clipe sintético de 2 min com gabarito, cuja receita está em "Qualidade medida contra gabarito".
 
-Aplicação de **arquivo único** (`index.html`): HTML + CSS + dois scripts inline, um deles carregado como Web Worker por Blob. Sem build, sem bundler, sem framework, sem dependência local. A única dependência é `@huggingface/transformers@3.7.6` pinada via CDN (jsdelivr). Manter assim, porque "abrir e funciona" é requisito, não acidente.
+Aplicação de **arquivo único** (`index.html`): HTML + CSS + dois scripts inline, um deles carregado como Web Worker por Blob. Sem build, sem bundler, sem framework, sem dependência local. A única dependência é `@huggingface/transformers@3.8.1` pinada via CDN (jsdelivr). Manter assim, porque "abrir e funciona" é requisito, não acidente. **Não subir para a 4.x sem verificar**: a 4.2.0 tem regressão de timestamp no Whisper reportada (transformers.js#1684), e timestamp por palavra é a espinha do app.
 
 ## Arquitetura
 
@@ -96,7 +96,9 @@ Medido em navegador real (RTX 3060, WebGPU, whisper-base, 30s de fala em portugu
 | int8 | q4 | erro: sem implementação |
 | q4f16 | q4 | erro: tipo não suportado |
 
-Por isso `enc = 'fp32'` sempre. O custo é o tamanho: o encoder fp32 dos modelos maiores mora em arquivo de dados externo (2,4 GB no turbo), e esse arquivo **não reporta progresso**, então a barra crava em 100% enquanto ele ainda desce. Daí o aviso de tamanho no log antes de baixar.
+Por isso `enc = 'fp32'` como regra. O custo é o tamanho: o encoder fp32 dos modelos maiores mora em arquivo de dados externo (2,4 GB no turbo), e esse arquivo **não reporta progresso**, então a barra crava em 100% enquanto ele ainda desce. Daí o aviso de tamanho no log antes de baixar.
+
+**Exceção desde 30/08/2026: o large-v3-turbo em WebGPU usa `fp16` + `fp16`.** O fp32 dele nem chega a rodar — trava na criação da sessão dentro do teto de 4 GB do WASM de 32 bits — então a regra acima não tinha o que proteger ali. A tabela acima é do whisper-base, e o `fp16 | q4 | 1 palavra` dela **não condena o par fp16+fp16**: em transformers.js#1590 há reprodução do próprio `whisper-large-v3-turbo_timestamped` com `encoder_model: 'fp16', decoder_model_merged: 'fp16'` transcrevendo correto com timestamps em WebGPU, na 3.8.1. Falta validar na máquina do usuário (exige GPU com fp16); enquanto isso o aviso do passo 2 avisa. Se degradar, os suspeitos são a placa sem `shader-f16` ou este par em áudio longo, e o caminho de volta é o small ou o portal, não o fp32.
 
 Na CPU o decoder é `int8`, porque `q8` aponta para `_quantized.onnx`, que falha ao carregar nesses repositórios.
 
@@ -146,6 +148,7 @@ Não foi possível testar WebGPU fora do navegador, então não se sabe se `q4` 
 - **A chave do `localStorage` virou `.v2`** ao cortar os motores. O estado antigo guardava provedores que não existem mais e preço em dólar, e converter isso não valia; a chave nova simplesmente ignora o que havia.
 - **Concorrência**: flag `running` guarda `decode`, `loadUrl` e o botão de execução; iniciar com gravação em curso é recusado.
 - `log()` faz `append` de nó, nunca `innerHTML +=`, porque `#log` é live region.
+- **Detecção de hardware e sugestão de configuração** (passo 2, desde 30/08/2026): `lerSpecs()` lê o adapter WebGPU (`shader-f16`, `isFallbackAdapter`, vendor), `deviceMemory`, núcleos e cota de cache, tudo local. `sugerirCfg()` só codifica as medições deste arquivo: small como padrão em GPU, base em WASM, medium nunca, turbo mencionado como experimento apenas quando a placa declara `shader-f16` (que o par fp16+fp16 exige). Na primeira visita, sem estado salvo, a sugestão é aplicada sozinha; depois disso só pelo botão, escolha da pessoa nunca é sobrescrita. `isFallbackAdapter` é tratado como "sem GPU" e também desabilita a opção WebGPU, porque SwiftShader é mais lento que o WASM. Sinal ausente (Firefox e Safari não têm `deviceMemory`) vira "desconhecido" com sugestão conservadora, nunca erro. Smoke test em Chromium headless (sem GPU) passou: detecção, auto-aplicação na primeira visita e o ciclo do botão.
 
 ## Parakeet como motor rápido: o que já foi investigado (09/08/2026)
 
@@ -184,7 +187,7 @@ Servir com `py -m http.server 8099` (o `python` na máquina dele é o atalho vaz
 3. Motor `portal`: enquanto a CORS não for liberada, o teste possível é conferir que a falha aparece como mensagem do `friendly()` apontando as três liberações, e não como erro cru.
 4. Diarização ligada com `nspk=0` e com `nspk=2` num áudio de duas pessoas; renomear locutor; os 4 exports.
 5. Áudio longo (30 min ou mais): a aba não trava e a barra progride nas duas etapas.
-6. Máquina sem WebGPU: aviso no passo 2 e opção desabilitada.
+6. Máquina sem WebGPU: aviso no passo 2, opção desabilitada e o bloco "Sugestão para esta máquina" apontando base em WASM. Em máquina com GPU, o bloco deve dizer se há fp16 e o botão "Aplicar sugestão" deve aparecer só quando a escolha atual diverge da sugerida.
 7. Durante uma execução, arrastar arquivo, Enter no campo de URL e gravar não interferem.
 8. **Regressão de qualidade**: rodar o clipe sintético de 2 min (receita em "Qualidade medida contra gabarito") e conferir contra os números da tabela. O small deve dar ~2% de erro, cobertura de palavras em 100%, 16 turnos e nenhum aviso. Qualquer aviso de cobertura ou de tempo fora de ordem ali é regressão.
 

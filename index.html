@@ -148,16 +148,24 @@ node servir.mjs</code></pre>
           <option value="onnx-community/whisper-base_timestamped">whisper-base — equilíbrio</option>
           <option value="onnx-community/whisper-small_timestamped">whisper-small — melhor em português</option>
           <option value="onnx-community/whisper-medium_timestamped">whisper-medium — qualidade acima do small</option>
-          <option value="onnx-community/whisper-large-v3-turbo_timestamped">large-v3-turbo — travou no teste, mas dá para tentar</option>
+          <option value="onnx-community/whisper-large-v3-turbo_timestamped">large-v3-turbo — qualidade máxima, ainda sem teste local</option>
         </select>
         <p class="help">Modelo pequeno erra bastante em nome próprio, sigla e jargão. <b>Prefira o small:</b> medido numa RTX 3060, ele roda a 2,1× tempo real contra 2,2× do base, ou seja, praticamente a mesma velocidade com qualidade melhor, porque o base é pequeno demais para ocupar a placa. O download acontece uma vez e fica no cache do navegador: <b id="h-tam"></b>
-        <b>O large-v3-turbo não roda aqui</b>, e isso foi medido: como todo encoder quantizado quebra em WebGPU, ele precisa do encoder fp32 de 2,4 GB, que o runtime não consegue montar dentro do limite de 4 GB do WASM de 32 bits. Ele baixa tudo e depois congela. Para essa qualidade, use o motor <b>Portal</b>, que roda large-v3 numa GPU de verdade. Localmente, o <b>small</b> é o teto prático.</p>
+        <b>O large-v3-turbo passou a carregar em fp16 no WebGPU</b> (1,6 GB no total, contra os 2,7 GB do fp32 que travavam na criação da sessão). Essa combinação foi demonstrada funcionando no projeto da biblioteca, mas ainda não foi validada nesta máquina: se o texto sair vazio ou degradado, a placa de vídeo provavelmente não suporta fp16, e aí a saída é o <b>small</b> ou o motor <b>Portal</b>, que roda large-v3 numa GPU de verdade. Na CPU (WASM) o turbo segue exigindo o encoder fp32 de 2,4 GB e trava.</p>
       </div>
 
       <div class="field" id="f-device">
         <label class="top" for="device">Backend</label>
         <select id="device"><option value="webgpu">WebGPU (placa de vídeo)</option><option value="wasm">WASM (CPU)</option></select>
         <p class="help" id="h-gpu">WebGPU usa a placa de vídeo e é várias vezes mais rápido. WASM roda na CPU e serve de reserva.</p>
+      </div>
+
+      <div class="field" id="f-sugestao" hidden>
+        <label class="top">Sugestão para esta máquina</label>
+        <p class="help" id="h-detect">Lendo o hardware deste navegador…</p>
+        <p class="help" id="h-sug"></p>
+        <button class="ghost" id="aplicarSug" hidden>Aplicar sugestão</button>
+        <p class="help">A leitura acontece só aqui no navegador e nada é enviado a lugar nenhum. Sinais que o navegador não expõe aparecem como desconhecidos, e aí a sugestão fica conservadora.</p>
       </div>
 
       <div id="f-portal" hidden>
@@ -208,7 +216,7 @@ node servir.mjs</code></pre>
             <option value="int8">int8</option>
             <option value="q4">q4</option>
           </select>
-          <p class="help">A quantização reduz memória e acelera a geração, mas em modelo pequeno pode degradar o texto e fazer o Whisper entrar em loop, repetindo a mesma expressão. <b>Se a transcrição sair repetitiva, troque para fp32.</b> Só afeta o motor Navegador.</p>
+          <p class="help">A quantização reduz memória e acelera a geração, mas em modelo pequeno pode degradar o texto e fazer o Whisper entrar em loop, repetindo a mesma expressão. <b>Se a transcrição sair repetitiva, troque para fp32.</b> No large-v3-turbo em WebGPU a automática vira fp16, que é o par testado com o encoder fp16 dele. Só afeta o motor Navegador.</p>
         </div>
         <div class="field">
           <label class="top" for="preco">Preço por minuto de áudio (R$)</label>
@@ -293,7 +301,9 @@ node servir.mjs</code></pre>
 // Import DINÂMICO, não estático, de propósito: assim este mesmo texto roda como
 // worker módulo, como worker clássico e como módulo injetado na própria página,
 // que é o que salva o caso file://, onde worker por Blob não carrega.
-const CDN = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.6';
+// 3.8.1 e não a 4.x: a 4.2.0 ainda tem regressão de timestamp no Whisper
+// (transformers.js#1684), e timestamp por palavra é a espinha deste app.
+const CDN = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1';
 let TJS = null;
 async function lib() {
   if (!TJS) {
@@ -379,22 +389,29 @@ async function loadASR(c) {
   // Sem isto, trocar de modelo empilha os dois na memória e o navegador acaba
   // matando o worker: depois de tentar o turbo, até o small passava a falhar.
   if (asr) { try { await asr.dispose(); } catch {} asr = null; asrKey = ''; }
-  // Encoder SEMPRE fp32. Testado numa RTX 3060 em WebGPU com whisper-base, 30s de
+  // Encoder fp32 como regra. Testado numa RTX 3060 em WebGPU com whisper-base, 30s de
   // fala: fp32+q4 devolve 85 palavras corretas, enquanto fp16 devolve 1 palavra,
   // q4 entra em loop, bnb4 devolve lixo, uint8 devolve vazio e int8/q4f16 nem
   // carregam. Nenhum encoder quantizado serve, por mais que economizasse download.
+  // EXCEÇÃO: o large-v3-turbo em WebGPU usa fp16 nas duas pontas. O encoder fp32
+  // dele tem 2,4 GB e trava na criação da sessão dentro do teto de 4 GB do WASM de
+  // 32 bits (medido aqui em 09/08/2026); o par fp16+fp16 foi demonstrado funcionando
+  // com este mesmo repositório em transformers.js#1590, e derruba o encoder para
+  // 1,27 GB. O teste do fp16 que falhou acima era em outro modelo e com decoder q4.
   // Decoder: q4 na GPU (o fp32 degradou para 12 palavras no mesmo teste) e int8 na
   // CPU, porque 'q8' aponta para _quantized.onnx, que falha ao carregar.
-  const dec = c.dec !== 'auto' ? c.dec : c.device === 'webgpu' ? 'q4' : 'int8';
+  const turboGPU = /large-v3-turbo/.test(c.model) && c.device === 'webgpu';
+  const enc = turboGPU ? 'fp16' : 'fp32';
+  const dec = c.dec !== 'auto' ? c.dec : turboGPU ? 'fp16' : c.device === 'webgpu' ? 'q4' : 'int8';
   prog('asr', 'Carregando modelo', null, c.model);
   const mem = memoria();
-  log(`Carregando ${c.model.split('/')[1]} com encoder fp32 e decoder ${dec} em ${c.device}.` + (mem ? ` Memória: ${mem}.` : ''));
+  log(`Carregando ${c.model.split('/')[1]} com encoder ${enc} e decoder ${dec} em ${c.device}.` + (mem ? ` Memória: ${mem}.` : ''));
   if (c.tamMB) log(`Se for o primeiro uso deste modelo, o download é de cerca de ${c.tamMB} MB. ` +
     'Arquivos de dados externos não reportam progresso, então a barra pode ficar em 100% enquanto o download continua.');
   const { pipeline } = await lib();
   asr = await pipeline('automatic-speech-recognition', c.model, {
     device: c.device,
-    dtype: { encoder_model: 'fp32', decoder_model_merged: dec },
+    dtype: { encoder_model: enc, decoder_model_merged: dec },
     progress_callback: mkProgress('asr'),
   });
   if (c.device === 'webgpu') {                     // como no demo oficial do transformers.js:
@@ -1051,14 +1068,15 @@ const save = () => localStorage.setItem(LS, JSON.stringify(S));
 
 // Tamanho real do download por modelo e backend, conferido na API do HuggingFace
 // para a combinação de precisão usada no worker. O encoder fp32 mora em arquivo de
-// dados externo nos modelos grandes (2,4 GB no turbo), e esse arquivo não reporta
-// progresso, então a barra fica em 100% enquanto ele ainda desce.
+// dados externo nos modelos grandes, e esse arquivo não reporta progresso, então a
+// barra fica em 100% enquanto ele ainda desce. O turbo em WebGPU agora é fp16 nas
+// duas pontas: encoder de 1,27 GB e decoder de 344 MB; o wasm dele segue fp32.
 const TAMANHOS = {
   'onnx-community/whisper-tiny_timestamped':           { webgpu: 114,  wasm: 61 },
   'onnx-community/whisper-base_timestamped':           { webgpu: 197,  wasm: 130 },
   'onnx-community/whisper-small_timestamped':          { webgpu: 559,  wasm: 486 },
   'onnx-community/whisper-medium_timestamped':         { webgpu: 1620, wasm: 2916 },
-  'onnx-community/whisper-large-v3-turbo_timestamped': { webgpu: 2749, wasm: 2850 },
+  'onnx-community/whisper-large-v3-turbo_timestamped': { webgpu: 1614, wasm: 2850 },
 };
 const tamMB = (m, d) => TAMANHOS[m]?.[d] ?? null;
 
@@ -1137,14 +1155,20 @@ function irPara(n) {
 function podeAvancar(de) {
   if (de === 2) {
     const c = cfg();
-    // Travou no teste, mas quem escolher decide: avisa uma vez e deixa passar.
+    // Configuração nova sem teste local, e na CPU segue travando: avisa uma vez e deixa passar.
     if (c.engine === 'local' && /large-v3-turbo/.test(c.model) && !avisouTurbo) {
       avisouTurbo = true;
-      return aviso('Aviso: no teste aqui o large-v3-turbo baixou os 2,7 GB e travou na criação da sessão, ' +
-        'com 2,7 GB de memória presos e a CPU parada. O encoder fp32 dele tem 2,4 GB e o runtime do navegador ' +
-        'é de 32 bits, com teto de 4 GB.\n\n' +
-        'O whisper-medium (1,6 GB) é o maior que deve caber. Se quiser tentar o turbo mesmo assim, ' +
-        'clique em Próximo de novo.', $('model'));
+      if (c.device === 'wasm') {
+        return aviso('Aviso: na CPU o large-v3-turbo usa o encoder fp32 de 2,4 GB e trava na criação da ' +
+          'sessão, medido aqui: baixa tudo e congela com o runtime de 32 bits no teto de 4 GB.\n\n' +
+          'Em WebGPU ele agora carrega em fp16 (1,6 GB). Troque o backend, ou clique em Próximo de novo ' +
+          'para tentar na CPU mesmo assim.', $('model'));
+      }
+      return aviso('Aviso: o large-v3-turbo em WebGPU passou a usar encoder e decoder fp16 (1,6 GB de ' +
+        'download). A combinação foi demonstrada funcionando no projeto da biblioteca, mas ainda não foi ' +
+        'validada nesta máquina, e exige placa com suporte a fp16.\n\n' +
+        'Se o texto sair vazio ou degradado, volte para o small ou use o motor Portal. Para continuar ' +
+        'com o turbo, clique em Próximo de novo.', $('model'));
     }
     if (c.engine === 'portal') {
       if (!/^https?:\/\//.test(c.ptBase)) return aviso('Informe a URL base do portal.', $('ptBase'));
@@ -1181,6 +1205,7 @@ function syncCfg() {
   $('ptEmail').value = S.portal.email;
   const local = S.engine === 'local';
   $('f-localmodel').hidden = !local; $('f-device').hidden = !local;
+  $('f-sugestao').hidden = !local;
   $('f-portal').hidden = local;
   $('nspk').disabled = !S.diar;
   atualizaTamanho();
@@ -1201,18 +1226,100 @@ function captureCfg() {
 document.querySelector('section[data-step="2"]').addEventListener('input', e => {
   captureCfg(); save();
   atualizaTamanho();                               // modelo e backend mudam o download
+  renderSugestao();                                // o botão some quando a escolha já é a sugerida
   if (e.target.id === 'diar') syncCfg();
 });
 
-// ---- WebGPU -----------------------------------------------------------------
+// ---- hardware e sugestão de configuração ------------------------------------
+// Tudo lido localmente; nada sai do navegador. Cada sinal pode faltar
+// (deviceMemory e o detalhe do adapter são só Chromium, e o vendor pode vir
+// genérico por privacidade), então ausência vira "desconhecido" e a sugestão
+// fica conservadora em vez de quebrar.
+const SPECS = { gpu: false, fallback: false, f16: false, vendor: '', arquit: '',
+  ram: navigator.deviceMemory ?? null, nucleos: navigator.hardwareConcurrency || null, quotaMB: null };
+let specsLidos = false;
+async function lerSpecs() {
+  try {
+    const ad = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
+    if (ad) {
+      SPECS.gpu = true;
+      // isFallbackAdapter é o caso traiçoeiro: WebGPU "existe" mas roda em
+      // software (SwiftShader), pior que a própria CPU em WASM.
+      SPECS.fallback = !!ad.isFallbackAdapter;
+      SPECS.f16 = !!(ad.features && ad.features.has('shader-f16'));
+      const info = ad.info ?? await ad.requestAdapterInfo?.().catch(() => null);
+      SPECS.vendor = info?.vendor ?? ''; SPECS.arquit = info?.architecture ?? '';
+    }
+  } catch {}
+  try { const e = await navigator.storage?.estimate?.(); if (e?.quota) SPECS.quotaMB = Math.round(e.quota / 1048576); } catch {}
+  specsLidos = true;
+}
+
+// As regras vêm das medições registradas no CLAUDE.md, não de intuição: small
+// como padrão em GPU porque foi o melhor contra gabarito; o medium nunca é
+// sugerido porque perde blocos de texto; o turbo só aparece como experimento
+// quando a placa declara shader-f16, que o par fp16+fp16 dele exige.
+function sugerirCfg() {
+  const semGpu = !SPECS.gpu || SPECS.fallback;
+  const s = {
+    device: semGpu ? 'wasm' : 'webgpu',
+    model: semGpu ? 'onnx-community/whisper-base_timestamped' : 'onnx-community/whisper-small_timestamped',
+    notas: [],
+  };
+  if (!SPECS.gpu) s.notas.push('Sem WebGPU a transcrição roda na CPU, então modelo pequeno; para qualidade alta, prefira o motor Portal.');
+  else if (SPECS.fallback) s.notas.push('O WebGPU daqui é emulado em software, mais lento que a própria CPU, então vale o mesmo que não ter placa: modelo pequeno em WASM, e o motor Portal para qualidade alta.');
+  else {
+    s.notas.push('O small é o melhor equilíbrio medido: quase a velocidade do base com muito menos erro.');
+    if (SPECS.f16) s.notas.push('A placa declara fp16, então o large-v3-turbo (1,6 GB) é um experimento possível' +
+      (SPECS.ram != null && SPECS.ram < 8 ? ', mas com pouca memória o carregamento pode falhar.' : '.'));
+    else s.notas.push('A placa não declara fp16 (shader-f16), e sem isso o large-v3-turbo não deve funcionar: fique no small, ou use o motor Portal.');
+  }
+  if (SPECS.ram != null && SPECS.ram <= 4) s.notas.push(`O navegador reporta ${SPECS.ram} GB de memória: feche abas pesadas durante a execução.`);
+  const tam = tamMB(s.model, s.device);
+  if (SPECS.quotaMB != null && tam && SPECS.quotaMB < tam)
+    s.notas.push(`O espaço de cache reportado (${SPECS.quotaMB} MB) é menor que o download, então o modelo pode baixar de novo a cada uso.`);
+  return s;
+}
+
+function renderSugestao() {
+  if (!specsLidos) return;
+  const det = [];
+  if (SPECS.gpu && !SPECS.fallback) {
+    const nome = [SPECS.vendor, SPECS.arquit].filter(Boolean).join(' ');
+    det.push(`placa de vídeo${nome ? ' ' + nome : ''} com WebGPU, fp16 ${SPECS.f16 ? 'sim' : 'não'}`);
+  } else det.push(SPECS.fallback ? 'WebGPU só emulado em software' : 'sem WebGPU');
+  det.push(SPECS.ram == null ? 'memória desconhecida'
+    : `memória ${SPECS.ram >= 8 ? 'de 8 GB ou mais' : `de ${SPECS.ram} GB`}`);
+  if (SPECS.nucleos) det.push(`${SPECS.nucleos} núcleos de CPU`);
+  $('h-detect').textContent = `Detectado: ${det.join('; ')}.`;
+  const s = sugerirCfg();
+  const nomeModelo = s.model.split('/')[1].replace('_timestamped', '');
+  $('h-sug').innerHTML = `<b>Sugestão: ${esc(nomeModelo)} em ${s.device === 'webgpu' ? 'WebGPU' : 'WASM (CPU)'}.</b> ${s.notas.map(esc).join(' ')}`;
+  $('aplicarSug').hidden = S.model === s.model && S.device === s.device;
+}
+$('aplicarSug').addEventListener('click', () => {
+  const s = sugerirCfg();
+  S.model = s.model; S.device = s.device; save(); syncCfg(); renderSugestao();
+});
+
 (async () => {
+  const primeiraVisita = !Object.keys(saved).length;
+  await lerSpecs();
   const cai = msg => {
     $('h-gpu').innerHTML = `<span class="warn">${msg}</span> A transcrição vai rodar em WASM (CPU), bem mais devagar.`;
     $('device').querySelector('option[value=webgpu]').disabled = true;
     if (S.device === 'webgpu') { S.device = 'wasm'; $('device').value = 'wasm'; save(); }
   };
-  if (!navigator.gpu) return cai('WebGPU indisponível neste navegador.');
-  if (!await navigator.gpu.requestAdapter().catch(() => null)) cai('WebGPU sem adaptador de vídeo.');
+  if (!SPECS.gpu) cai(navigator.gpu ? 'WebGPU sem adaptador de vídeo.' : 'WebGPU indisponível neste navegador.');
+  else if (SPECS.fallback) cai('WebGPU presente, mas emulado em software, sem placa de vídeo utilizável.');
+  // Primeira visita, sem escolha salva: aplica a sugestão em silêncio, porque o
+  // padrão de fábrica existe para máquina desconhecida e a detecção conhece esta.
+  // Quem já mexeu em qualquer configuração nunca é sobrescrito.
+  if (primeiraVisita) {
+    const s = sugerirCfg();
+    S.model = s.model; S.device = s.device; save(); syncCfg();
+  }
+  renderSugestao();
 })();
 
 // ---- worker ------------------------------------------------------------------
