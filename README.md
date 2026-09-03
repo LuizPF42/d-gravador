@@ -94,10 +94,14 @@ Os tamanhos são grandes porque o encoder dos demais modelos precisa rodar em fp
 Para a versão fluida, sirva a pasta e abra `http://localhost:8099`:
 
 ```bash
-py -m http.server 8099
+py servir.py
 ```
 
 No Windows use `py`: o `python` costuma ser o atalho vazio da Microsoft Store. Se preferir Node, o repositório traz `node servir.mjs`, que faz o mesmo.
+
+**Servir vale bem mais que fluidez, e por um motivo que não é óbvio.** O `servir.py` manda dois cabeçalhos (`Cross-Origin-Opener-Policy` e `Cross-Origin-Embedder-Policy`) que autorizam o navegador a usar **vários núcleos do processador**. Sem eles, o runtime que executa os modelos roda em um núcleo só. Medido num i5-1240P: a separação de falantes fica **cerca de 3× mais rápida** com os cabeçalhos, porque a parte mais caro dela (calcular a impressão digital de cada voz, 90% do tempo) é justamente a que estava presa num núcleo.
+
+Não use `py -m http.server`: ele serve igual, mas sem os cabeçalhos. Para saber em qual dos dois você está, digite `crossOriginIsolated` no console do navegador. Ao abrir o arquivo direto do disco não há cabeçalho nenhum, e aí o processamento segue em um núcleo só.
 
 Servir também é o que faz o **microfone** funcionar, porque o navegador só libera captura de áudio em `https://` ou `http://localhost`.
 
@@ -107,9 +111,15 @@ Depois é só seguir os passos. Entrada por arquivo, arrastar e soltar, microfon
 
 No motor **Navegador** ela roda localmente, em três etapas:
 
-1. **Detecção de fala** com `pyannote-segmentation-3.0` em janelas de 10 segundos, que é o tamanho em que o modelo foi treinado.
+1. **Detecção de fala** com `pyannote-segmentation-3.0` em janelas de 10 segundos, que é o tamanho em que o modelo foi treinado. As janelas se sobrepõem pela metade e a região comum é fundida pela média, então cada instante tem duas medições em vez de uma.
 2. **Identificação de voz** com `wespeaker-voxceleb-resnet34-LM`.
 3. **Agrupamento** aglomerativo (average linkage, distância cosseno) dos embeddings.
+
+**A fala sobreposta conta.** O modelo classifica cada pedacinho de áudio em 7 categorias: ninguém falando, locutor 1, 2, 3, e três combinações de duas pessoas falando ao mesmo tempo. Uma versão anterior descartava as combinações, e com isso todo trecho em que duas pessoas se atropelavam desaparecia da separação de falantes. Agora a probabilidade da combinação entra nas duas pessoas envolvidas, que é a leitura correta: um pedaço marcado como "locutor 1 e locutor 2" é evidência a favor dos dois.
+
+Em troca, os momentos de atropelo são ignorados no cálculo da voz, porque um recorte dali misturaria duas pessoas num vetor só. Quando um trecho não tem nenhum instante limpo, ele é usado mesmo assim e o log avisa.
+
+**Os rótulos de locutor valem só dentro de cada janela**, então o locutor 1 de uma pode ser o locutor 2 da seguinte. Antes de fundir, o app testa as 6 combinações possíveis e fica com a que casa melhor na sobreposição. Isso não é detalhe: num teste com resposta conhecida, desligar esse casamento fragmentou 2 trechos em 4 e **apagou quase 2 segundos de fala** na emenda entre janelas, porque a média misturou a voz de um com o silêncio do outro e caiu abaixo do limite de detecção.
 
 No motor **Portal** ela não roda aqui: o WhisperX já devolve o locutor junto do texto, e refazer localmente seria trabalho jogado fora.
 
@@ -135,8 +145,48 @@ O Whisper às vezes entra em loop e repete a mesma expressão dezenas de vezes, 
 
 O texto que aparece durante o processamento é apenas uma **prévia da janela corrente** e mostra repetição por natureza, porque inclui as sobreposições entre janelas que são descartadas na montagem final. Julgue o resultado pelo texto final, não pela prévia.
 
+## O que aproveitamos do Transcritório?
+
+O [Transcritório](https://github.com/antrologos/Transcritorio) (Rogério Jerônimo Barbosa, IESP-UERJ/CERES, MIT) resolve o mesmo problema deste repositório por outro caminho: é um programa de desktop em Python que se instala na máquina, com WhisperX, pyannote e um estúdio de revisão completo. Este aqui é uma página de navegador de arquivo único. São arquiteturas incompatíveis, e **nenhuma linha de código dele foi copiada para cá.**
+
+Mesmo assim ele foi decisivo, de um jeito indireto que vale registrar.
+
+**Ele nos levou ao `onnx-asr`.** O Transcritório usa a biblioteca [`onnx-asr`](https://github.com/istupakov/onnx-asr) (Ilya Stupakov, MIT) para rodar o Parakeet. Ao ler o código dele para entender essa parte, descobrimos que o `onnx-asr` também reimplementa o pyannote em matemática de vetores pura, sem PyTorch e sem GPU. **É de lá que veio a costura das janelas de diarização desta versão**, portada quase linha por linha:
+
+| do `onnx-asr` | o que virou aqui |
+|---|---|
+| `merge_spk_probs` | a marginalização do powerset, que recuperou a fala sobreposta |
+| `reorder` | o casamento dos rótulos locais por permutação |
+| `fuse` | a fusão pela média na região de sobreposição |
+| `_find_segments` | a binarização por histerese (entra em 0,5, sai em 0,35) |
+
+Uma divergência consciente: o `onnx-asr` soma a diferença no eixo do tempo **antes** do módulo, o que deixa uma voz no começo cancelar a outra no fim. Aqui o módulo vem primeiro, que é o critério do `permutate()` do pyannote e não admite esse cancelamento.
+
+Do [`pyannote-audio`](https://github.com/pyannote/pyannote-audio) (CNRS, MIT) veio direto a regra de tirar a fala sobreposta do cálculo de voz, com o mesmo fallback de usar o trecho inteiro quando não sobra nada limpo.
+
+**Ele nos poupou de reescrever 763 linhas.** Ler a diarização do Transcritório mostrou que ele chama o pipeline real do pyannote; seguir daí até o código-fonte do pyannote mostrou que o agrupamento deste repositório **já implementava a mesma mecânica** (a heurística de `min_cluster_size`, o corte no limiar, a separação entre grupos grandes e pequenos, a reatribuição ao centróide mais próximo). Havia um plano de portar aquilo. Não precisava.
+
+**Ele reclassificou o Parakeet no navegador.** O laço de decodificação do transdutor TDT, que parecia exigir uma arquitetura nova na biblioteca de modelos, são **~30 linhas** no `onnx-asr` mais uma especialização de 2 linhas, e o pré-processamento de áudio já vem como grafo ONNX. Ou seja: é viável. O que barra hoje é outra coisa, o encoder de 2,27 GB em fp32 sem variante quantizada publicada, que estoura a memória do navegador. Não implementado, mas deixou de ser um problema de arquitetura e passou a ser um problema de tamanho de arquivo.
+
+### O que olhamos e decidimos não trazer
+
+- **A métrica de cobertura dele.** É `último timestamp ÷ duração`, que só detecta corte no fim do áudio. As duas checagens deste repositório são mais rigorosas, porque a perda perigosa é o bloco que desaparece no meio e deixa a linha do tempo contínua e plausível.
+- **O fatiamento do Parakeet dele** (janela de 170 s, 5 s de sobreposição, emenda no ponto médio sempre em fronteira de palavra). É um bom algoritmo, mas só faz sentido quando existir Parakeet aqui.
+- **O projeto em pasta no disco e o estúdio de revisão em Qt.** São o produto dele, e dependem de escrita em disco e de janelas nativas. Uma página de navegador não sustenta isso, e tentar imitar daria uma versão pior da mesma coisa.
+
+### O caminho de volta
+
+Na direção contrária há uma lacuna clara: o Transcritório mede velocidade em detalhe e **não mede acurácia em nenhum lugar** do repositório, e o motor Parakeet dele está marcado como experimental justamente à espera dessa comparação. Este repositório tem clipe de gabarito reproduzível e taxa de erro medida por modelo. É a contribuição mais óbvia a oferecer, e é medição, não código.
+
+> Os três projetos citados são MIT, o que torna o porte limpo desde que a origem seja creditada, que é o propósito desta seção. **Este repositório ainda não tem arquivo `LICENSE`**, e isso vale resolver antes de qualquer contribuição em qualquer direção.
+
+## Histórico
+
+As mudanças, com as medições que as justificam, estão no [`CHANGELOG.md`](CHANGELOG.md). As notas técnicas de decisão, incluindo o que foi testado e descartado, estão no [`CLAUDE.md`](CLAUDE.md).
+
 ## Limitações conhecidas
 
+- **A costura das janelas de diarização é recente e não foi validada em gravação real.** Ela foi testada com dados fabricados de resposta conhecida e num clipe sintético de 2 minutos, mas não nas reuniões reais de 38 minutos. O sinal a observar é o número de trechos e a atribuição de locutor em trecho de atropelo.
 - **O motor Portal nunca foi executado contra o serviço.** Ele segue o contrato do `openapi.json` do portal, mas nenhuma linha desse caminho foi testada de ponta a ponta, porque a CORS bloqueia antes. O motor Navegador está testado e funcionando.
 - **YouTube não é suportado.** O YouTube não entrega áudio a páginas de navegador. Baixe com `yt-dlp -x "URL"` e carregue o arquivo.
 - A diarização automática se apoia num limiar de distância entre vozes, então um participante que fala muito pouco pode ser absorvido por outro. Sempre que souber o número de falantes, informe.

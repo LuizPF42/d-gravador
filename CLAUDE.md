@@ -68,9 +68,19 @@ Não há fatiamento neste motor: o portal aceita até 2 GB, contra os ~25 MB das
 `diarize()` faz segmentação janelada → embedding por trecho → clusterização.
 
 - **Janela de 10s** porque é o tamanho de treino do pyannote. Passar o áudio inteiro num forward só custava **4,8 GB em 37,5 min** e matava a aba (WASM do navegador tem teto de 4 GB). Com janelas o pico medido é **364 MB**, em 25s.
-- A saída do pyannote é um powerset de 7 classes: id 0 = `NO_SPEAKER`, ids 4–6 = pares sobrepostos (`SPEAKERS_1_AND_2`…). Só `SPEAKER_\d+` é locutor real, o resto é descartado.
-- Rótulos do pyannote são **locais a cada janela**, então identidade global vem de `wespeaker-voxceleb-resnet34-LM` e de `agrupar()`. Os rótulos locais ainda servem para uma coisa: a fusão de trechos colados só junta o mesmo locutor local, para que nenhuma janela de embedding atravesse troca de voz.
+- **A costura das janelas é porte do pyannote, via `onnx-asr` (`models/pyannote.py`), desde 02/09/2026.** São três coisas que só funcionam juntas, e antes disso nenhuma das três existia aqui.
+- A saída do pyannote é um powerset de 7 classes: id 0 = `NO_SPEAKER`, ids 1–3 = `SPEAKER_1..3`, ids 4–6 = pares sobrepostos (`SPEAKERS_1_AND_2`…). Os pares **eram descartados**, e com isso toda fala sobreposta desaparecia da diarização. Agora a probabilidade do par entra nas duas colunas (`spk1 += p4 + p5`, `spk2 += p4 + p6`, `spk3 += p5 + p6`), que é a marginalização correta: um frame marcado `SPEAKERS_1_AND_2` é evidência a favor do locutor 1 **e** do 2, não evidência de que ninguém falou. Em entrevista, sobreposição é justamente onde as pessoas se atropelam.
+- As janelas passaram a ser **sobrepostas** (10s com passo de 296 frames) e fundidas pela média na região comum, como no pyannote: cada frame ganha duas medições independentes em vez de uma. O passo é 296 frames em vez de 5s redondos de propósito — 296×270 = 79920 amostras é múltiplo exato do passo de frame, e com 5s exatos o resto de 80 amostras por janela viraria ~2,3s de deriva em 38 min de áudio.
+- Rótulos do pyannote são **locais a cada janela**, então antes de fundir é preciso **casar as colunas por permutação** (6 permutações de 3 locutores, custo = diferença absoluta frame a frame na sobreposição). Fundir sem casar mistura duas pessoas na mesma coluna, o que é pior que não fundir. Deviação consciente do `onnx-asr`: ele soma a diferença no eixo do tempo **antes** do módulo, o que deixa uma voz no começo cancelar a outra no fim; aqui o módulo vem primeiro, que é o critério do `permutate()` do pyannote.
+- **O casamento vale sozinho, e foi medido com controle** (02/09/2026, logits sintéticos com verdade conhecida — A em 0–12s, B em 13–24s, eixo de locutores rotacionado a cada janela de propósito). Com casamento: 2 trechos, fronteiras a **0,03s** da verdade. Com a busca desativada: **4 trechos**, rótulos alternando na mesma pessoa, e o início de B escorregando de 13,01s para **14,97s** — quase 2s de fala apagados na emenda, porque a fusão desalinhada mediou a probabilidade de B com o silêncio de A e derrubou abaixo do limiar. É a mesma família do problema de perda em fronteira de janela que aparece na transcrição.
+- Binarização por **histerese** (entra em 0,5, sai em 0,35 = limiar − 0,15), como o `_find_segments` do pyannote, para não picar o trecho a cada oscilação em volta do limiar.
+- **Fala sobreposta não entra no embedding.** É consequência obrigatória da marginalização: dois trechos passam a cobrir o mesmo tempo, e um recorte dali misturaria duas vozes num vetor só, que é exatamente o que envenena a clusterização. Mesma regra do `exclude_overlap` do pyannote (`clean_frames = soma < 2`), com o mesmo fallback de usar o trecho inteiro quando não sobra nada limpo — e o log avisa quantas janelas caíram no fallback, porque a atribuição de locutor delas é menos confiável.
+- Identidade global continua vindo de `wespeaker-voxceleb-resnet34-LM` e de `agrupar()`. **O casamento por permutação NÃO substitui isso**: a cadeia se apoia em 5s de sobreposição por vez e não sobrevive a quem fala só no começo e volta no fim. No `onnx-asr` esse casamento serve para VAD, onde identidade não importa; aqui ele serve para a fusão ser correta e para o rótulo local ser um prior utilizável.
+- **`buildTurns` precisou de desempate.** Com trechos sobrepostos, mais de um pode conter a mesma palavra, e o `find()` antigo pegava o primeiro na ordem do array, que é arbitrário. Agora vence o locutor com maior probabilidade média no trecho (`conf`).
 
+- **CMN não é o que explica o limiar** (verificado em 02/09/2026, hipótese descartada). O `onnx-asr` subtrai a média por banda fora do grafo (`features -= features.mean(axis=1)`), o que sugeria que aqui faltasse. Não falta: o `WeSpeakerFeatureExtractor` do transformers.js já faz essa subtração, e o `fbank_centering_span` do `onnx-community/wespeaker-voxceleb-resnet34-LM` é `null`, que é o que liga esse branch. A diferença de limiar continua sendo o recorte cru contra a máscara de ativação.
+- **Máscara de ativação no embedding não é portável como está.** O pyannote extrai um embedding por (janela × locutor local) passando a máscara de frames como `weights` para o **pooling dentro do modelo** (`speaker_diarization.py`, `get_embeddings`). O grafo ONNX do wespeaker não tem entrada de pesos — só `feats` → `embs` — então pooling ponderado não existe por aqui. Aproximações possíveis (zerar as amostras inativas, ou concatenar só as ativas) não são o mesmo cálculo e precisam ser medidas contra os 4 casos antes de valerem algo. **É este o item que resta para tentar herdar o `threshold: 0.7045` oficial**, não a clusterização.
+- **A clusterização já É o pyannote, e isso foi confirmado lendo o upstream.** `pyannote/audio/pipelines/clustering.py` importa só `numpy`, `scipy` e `sklearn` — zero torch, zero CUDA — e o `AgglomerativeClustering.cluster()` de lá faz exatamente o que `agrupar()` faz: mesma heurística de `min_cluster_size` (`min(12, max(1, round(0.1*n)))`), unit-norm para tratar cosseno como euclidiano, corte no limiar, separação entre grupos grandes e pequenos, busca de iteração quando K é informado, e reatribuição dos pequenos ao centróide grande mais próximo. Não há o que portar ali.
 - **Os parâmetros do `config.yaml` do pyannote não transferem.** Eles usam `method: centroid`, `threshold: 0.7045654963945799`, `min_cluster_size: 12`, mas extraem um embedding por locutor com máscara de ativação, enquanto aqui é recorte cru de áudio. Medido em 4 casos com verdade conhecida: centroid a 0,7045 acerta 3/4 e funde as duas vozes num clipe de 90s; average linkage acerta 4/4 num platô largo de 1,05 a 1,25, daí o **1,15** fixado. A mecânica deles (corte + `min_cluster_size` + reatribuição ao centróide grande mais próximo) transfere; os números não.
 - **Número de falantes informado é o caminho bom.** Numa entrevista o pesquisador sabe quantas pessoas falam, e aí o corte é determinístico: o app procura no dendrograma o ponto com exatamente K grupos **grandes** (≥ `min_cluster_size`). Contar grupos grandes, e não grupos vivos, é o que impede um punhado de outliers de ocupar o lugar de um locutor — cortar em "K clusters vivos" devolvia `[395,153,6]` onde o certo era `[244,157,153]`. O automático existe como reserva e é um chute por limiar.
 
@@ -111,9 +121,14 @@ Como refazer: sintetizar cada turno com a voz `Microsoft Maria Desktop` (pt-BR, 
 | execução | erro de palavra | volume entregue | velocidade | locutor | palavras perdidas |
 |---|---|---|---|---|---|
 | **whisper-small, RTX 3060** | **2,05%** | 101% | 1,4× | **16/16** | **0** |
+| **whisper-small, laptop Iris Xe** | **~2%** | 96%* | 0,5× | **16/16** | **0** |
 | whisper-base, laptop Iris Xe | 26,62% | 80% | 1,2× | 16/16 | 61 |
 | whisper-medium, RTX 3060 | 36,18% | 65% | 0,9× | 12/13 | 104 |
 | Parakeet TDT v3 (fluidaudio) | 6,48% | — | 21–70× | não rodou | 8 |
+
+\* O volume de 96% do small no laptop é **artefato de contagem**, não perda: o gabarito escreve número por extenso e o app normaliza para dígito (`quarenta e sete` → `47`, `dois mil e vinte e dois` → `2020 e 2`). São 13 palavras de déficit, e 295 + 13 = 308 exatos. **Não conte palavras contra este gabarito sem desfazer isso primeiro**, ou você inventa uma regressão.
+
+Medido em 02/09/2026: o small no laptop de gráficos integrados entrega **a mesma qualidade** que na RTX 3060 — 16/16 turnos, zero palavra perdida, e exatamente os mesmos três erros (`recosa`, `sugiri`, `2020 e 2`). O laptop só paga em tempo. Isso reforça o small como padrão até em máquina fraca, onde o base falha feio.
 
 Três leituras que mudam decisão:
 
@@ -122,6 +137,60 @@ Três leituras que mudam decisão:
 - **Erro invisível é pior que erro visível.** O small errou `recosa`, que qualquer leitor pega. O medium e o Parakeet apagaram blocos inteiros deixando a frase gramaticalmente perfeita — perda que ninguém detecta sem gabarito. Para transcrição de entrevista, o tipo do erro pesa mais que a taxa.
 
 **Limites deste áudio.** Voz sintética é limpa: sem ruído, sem sobreposição, sem hesitação, sem variação de microfone. Ele mede se a ferramenta funciona e se o português presta, e **não prediz desempenho em gravação real**, que será pior para todos. Sinal de alerta: `sugeri`→"sugiri" apareceu idêntico no small e no Parakeet, e quando dois sistemas independentes erram igual o suspeito é o áudio, não os modelos.
+
+## Onde está o custo da diarização (02/09/2026)
+
+Instrumentado no laptop i5-1240P / Iris Xe, clipe de 126s, dois locutores, contando **forwards** em vez de
+cronometrar (ver a armadilha abaixo):
+
+| | forwards de segmentação | forwards de embedding | ms por forward |
+|---|---|---|---|
+| antes da costura do pyannote | 13 | 53 | 326 (seg) / 1093 (emb) |
+| depois | 25 | 56 | 352 / 1501 |
+
+- **O embedding é 90% do tempo de diarização; a segmentação é 7%.** O wespeaker ResNet34 custa ~1,1s por janela de
+  3s em WASM single-thread, e são ~53 janelas em 126s de áudio. **É aqui que qualquer otimização tem que mirar**, e
+  não na segmentação. Foi por isso que dobrar as janelas de segmentação saiu barato: elas nunca foram o gargalo.
+- **A costura do pyannote custa +11% do estágio**, calculado com os forwards EXTRA na taxa antiga (12×326ms +
+  3×1093ms = 7,2s sobre 64,3s). Em troca: 75 trechos viraram **34** (a fusão consolida fragmento), 2 locutores nas
+  duas versões (sem locutor fantasma), e sobreposição reportada de 0,1% num clipe que não tem atropelo nenhum —
+  ou seja, a marginalização **não** dá falso positivo.
+- **Não meça isso com relógio nesta máquina.** O MESMO código com a MESMA entrada deu 81,7s e depois **1413,5s**
+  (17×), com resultado idêntico, e o custo por forward do mesmo modelo variou 37% entre rodadas (1093 → 1501 ms).
+  Num A/B de relógio, os +11% ficam invisíveis dentro da deriva. Instrumente `segModel`/`embModel` com contador e
+  compare **forwards**, que são determinísticos; se precisar de tempo, use a taxa por forward de uma única rodada.
+  (Ao embrulhar `segModel`, copie o `.config` para o wrapper: o código lê `segModel.config.id2label`.)
+- **COOP/COEP dão 2,9× no embedding, e o `servir.mjs` passou a mandá-los** (testado em 02/09/2026). O
+  onnxruntime-web só usa a build multi-thread do WASM quando `crossOriginIsolated` é verdadeiro, o que exige
+  `Cross-Origin-Opener-Policy: same-origin` e `Cross-Origin-Embedder-Policy: require-corp`. Micro-benchmark de
+  forwards, duas origens no ar ao mesmo tempo e rodadas **intercaladas** para anular a deriva da máquina:
+
+  | | threads | ms por embedding | ms por segmentação |
+  |---|---|---|---|
+  | sem os cabeçalhos | 1 | 1548 / 1576 | 361 / 410 |
+  | com, padrão do ORT | 4 | 524 / 552 | 174 / 180 |
+  | com, `numThreads = 8` | 8 | 399 / 451 | 138 / 181 |
+  | com, `numThreads = 12` | 12 | 470 | 198 |
+
+  Projetado na diarização de 126s (25 forwards de segmentação + 56 de embedding): **~97s sem, ~35s com**. É a
+  diferença entre a diarização ser o gargalo e não ser.
+- **`numThreads` fica em 4 de propósito.** Subir para 8 dá mais ~15%, mas 12 PIORA — o i5-1240P tem 4 P-cores e 8
+  E-cores, e passar de 8 puxa os lentos. O joelho é específico desta máquina, então o padrão do ORT fica como está;
+  o número está aqui para quem quiser tentar `TJS.env.backends.onnx.wasm.numThreads` na própria.
+- **Cuidado ao medir: `py -m http.server` NÃO manda os cabeçalhos.** Qualquer número de tempo tirado com ele é
+  de WASM single-thread e não é comparável com o do `servir.py` ou do `servir.mjs`. Um `crossOriginIsolated` no
+  console diz na hora em qual dos dois você está. Foi para fechar essa armadilha que o `servir.py` entrou: a
+  máquina de referência não tem Node, então sem ele o único caminho prático era justamente o lento.
+- **Duas pegadinhas do `servir.py`, as duas medidas aqui.** (1) `ThreadingHTTPServer`, nunca `HTTPServer`: com um
+  thread só, o keep-alive do navegador segura a única conexão e o servidor para de responder no meio do uso.
+  (2) `allow_reuse_address = False` no Windows: o `TCPServer` liga `SO_REUSEADDR` por padrão, e no Windows isso
+  permite bindar numa porta **já em uso**, então um segundo servidor sobe calado e os dois disputam as conexões,
+  o que aparece como página que às vezes carrega e às vezes não. No POSIX a flag serve para não esbarrar no
+  TIME_WAIT ao reiniciar, que é útil, então o desligamento é só no Windows.
+- O COEP `require-corp` exige que todo recurso de outra origem seja limpo de CORS. Verificado: jsdelivr
+  (biblioteca) e huggingface.co (modelos) passam, o worker por Blob herda a política e o app carrega igual, sem
+  erro no console. **Não ajuda em `file://`**, onde não há cabeçalho: lá o WASM segue em um thread só, e isso é
+  mais um item no custo de escolher `file://` por conveniência de autorização.
 
 ## Loop de repetição do Whisper
 
@@ -180,7 +249,7 @@ Os arquivos `api.json`, `svc.json` e `resp.txt` (a especificação levantada do 
 
 ## Teste manual mínimo
 
-Servir com `py -m http.server 8099` (o `python` na máquina dele é o atalho vazio da Store) ou `node servir.mjs`. **Testar também em `file://`**, que é como ele usa: lá o app cai para o modo página, e esse caminho quebra fácil sem ninguém notar. Para exercitar o fallback sem `file://`, injete `window.Worker = function(){ throw 0 };` antes dos scripts do app. Checklist:
+Servir com **`py servir.py`** (o `python` na máquina dele é o atalho vazio da Store, então é `py`) ou `node servir.mjs` onde houver Node — na máquina de referência **não há Node instalado**, e foi por isso que o `servir.py` existe. Os dois mandam COOP/COEP e portanto ligam o WASM multi-thread. **Não use `py -m http.server`**: ele serve igual mas sem os cabeçalhos, e a diarização fica ~3× mais lenta, o que envenena qualquer medição de tempo (ver "Onde está o custo da diarização"). **Testar também em `file://`**, que é como ele usa: lá o app cai para o modo página, e esse caminho quebra fácil sem ninguém notar. Para exercitar o fallback sem `file://`, injete `window.Worker = function(){ throw 0 };` antes dos scripts do app. Checklist:
 
 1. Os 5 passos avançam e voltam, e a validação barra a passagem quando falta URL, chave, nome, instituição, e-mail ou áudio. **Verificado em 10/08/2026** com os dois motores.
 2. Motor local em WebGPU e em WASM; trocar de modelo recarrega, repetir não.
@@ -189,7 +258,9 @@ Servir com `py -m http.server 8099` (o `python` na máquina dele é o atalho vaz
 5. Áudio longo (30 min ou mais): a aba não trava e a barra progride nas duas etapas.
 6. Máquina sem WebGPU: aviso no passo 2, opção desabilitada e o bloco "Sugestão para esta máquina" apontando base em WASM. Em máquina com GPU, o bloco deve dizer se há fp16 e o botão "Aplicar sugestão" deve aparecer só quando a escolha atual diverge da sugerida.
 7. Durante uma execução, arrastar arquivo, Enter no campo de URL e gravar não interferem.
-8. **Regressão de qualidade**: rodar o clipe sintético de 2 min (receita em "Qualidade medida contra gabarito") e conferir contra os números da tabela. O small deve dar ~2% de erro, cobertura de palavras em 100%, 16 turnos e nenhum aviso. Qualquer aviso de cobertura ou de tempo fora de ordem ali é regressão.
+8. **Regressão de qualidade**: rodar o clipe sintético de 2 min (receita em "Qualidade medida contra gabarito") e conferir contra os números da tabela. O small deve dar ~2% de erro, 16 turnos e nenhum aviso. **Atenção ao número de cobertura que a interface mostra: ele é `Math.min(cobPalavras, cobTempo)`, e no gabarito o esperado é ~94%**, porque as 15 pausas de 0,40s são 5% do clipe por construção. 94% não é regressão: o aviso de tempo só dispara abaixo de 90% e o de palavras abaixo de 95%. O que é regressão é **aviso**, não o número. Qualquer aviso de cobertura ou de tempo fora de ordem ali é regressão.
+
+9. **Costura da segmentação, sem baixar modelo.** `diarize()` é testável no navegador com logits sintéticos e verdade conhecida, em segundos e sem rede: sirva a página, e no console extraia o texto de `#wsrc`, monte `new Function(wsrc + 'return (<teste>)')` e sobrescreva `segProc`, `segModel`, `embProc`, `embModel` e `audio` com falsos (o `segModel` falso devolve `{logits:{dims:[1,F,7],data}}` com `F = floor((n-991)/270)+1`, e o `embProc`/`embModel` falso lê o sinal do recorte para embutir a verdade). Instale `self.__canal` antes, para coletar o `log()`. **Cuidado com ASI**: `return` seguido de nova linha vira `return;` — envolva o corpo em parênteses. Rode uma cena por chamada: `yield_()` usa `setTimeout`, que a aba em segundo plano estrangula. O controle que vale repetir é reduzir `PERMS` a `[[0,1,2]]`, o que desativa o casamento e deve reproduzir a fragmentação e a perda de ~2s na emenda.
 
 Para medir a diarização fora do navegador, extraia o PCM com `ffmpeg -i entrada -ac 1 -ar 16000 -f f32le pcm.raw` e rode a função `agrupar()` contra ela em Node com o mesmo janelamento.
 

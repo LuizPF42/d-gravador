@@ -5,6 +5,26 @@
 //   node servir.mjs 3000       → outra porta
 //
 // Só usa módulos internos do Node. Nada para instalar.
+//
+// COOP + COEP não são decoração: eles ligam `crossOriginIsolated`, que é a condição
+// que o onnxruntime-web exige para usar a build multi-thread do WASM. Sem eles o
+// WASM roda em UM thread, e o embedding de voz é 90% do custo da diarização.
+// Medido em 02/09/2026 (i5-1240P, micro-benchmark de forwards, duas rodadas
+// intercaladas por origem para anular a deriva da máquina):
+//
+//   sem os cabeçalhos   1 thread    1548-1576 ms por embedding, 361-410 ms por segmentação
+//   com os cabeçalhos   4 threads    524-552 ms                 174-180 ms
+//
+// 2,9× no embedding e 2,2× na segmentação. Numa diarização de 126s de áudio isso é
+// ~97s contra ~35s, ou seja, a diferença entre a diarização ser o gargalo e não ser.
+//
+// O COEP require-corp exige que TODO recurso de outra origem seja limpo de CORS.
+// Verificado: o jsdelivr (biblioteca) e o huggingface.co (modelos) passam, e o app
+// carrega e roda igual. Se algum dia entrar um recurso externo sem CORS, ele quebra
+// aqui e não em produção, o que é o lugar certo para descobrir.
+//
+// Isto NÃO ajuda em file://, onde não há cabeçalho nenhum: lá o WASM segue em um
+// thread só, e é mais um item na conta de escolher `file://` por conveniência.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,6 +50,8 @@ http.createServer((req, res) => {
       'Content-Type': MIME[path.extname(alvo).toLowerCase()] ?? 'application/octet-stream',
       'Content-Length': dados.length,
       'Cache-Control': 'no-cache',
+      'Cross-Origin-Opener-Policy': 'same-origin',      // ver o comentário do topo:
+      'Cross-Origin-Embedder-Policy': 'require-corp',   // é isto que libera o WASM multi-thread
     });
     res.end(dados);
   });

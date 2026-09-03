@@ -445,47 +445,175 @@ async function loadDiarizer() {
 // Passar o áudio inteiro num forward só custava ~4,8 GB em 37 min de reunião e matava
 // a aba. O pyannote foi treinado em janelas de 10s, então processamos em janelas e
 // reidentificamos o locutor globalmente por embedding de voz. Pico medido: ~380 MB.
+//
+// A COSTURA DAS JANELAS é porte do pyannote, via onnx-asr (models/pyannote.py), e são
+// três coisas que só funcionam juntas:
+//
+//   1. Marginalização do powerset. A saída tem 7 classes: NO_SPEAKER, SPEAKER_1..3 e
+//      os três pares sobrepostos. Antes os pares eram DESCARTADOS, e com isso toda
+//      fala sobreposta desaparecia da diarização; em entrevista, sobreposição é
+//      justamente onde as pessoas se atropelam. Um frame marcado SPEAKERS_1_AND_2 é
+//      evidência a favor do locutor 1 E do locutor 2, então a probabilidade do par
+//      entra nas duas colunas.
+//   2. Janelas sobrepostas (10s com passo de ~5s, como o pyannote) fundidas pela
+//      média na região comum. É o que denoisa a fronteira: cada frame passa a ter
+//      duas medições independentes em vez de uma.
+//   3. Casamento dos rótulos locais por permutação antes de fundir. Os ids do
+//      pyannote valem SÓ dentro da janela: a coluna 1 de uma janela pode ser a
+//      coluna 2 da seguinte. Fundir sem casar misturaria duas pessoas na mesma
+//      coluna, o que é pior que não fundir.
+//
+// O casamento também deixa o rótulo local coerente ao longo do arquivo, mas isso NÃO
+// substitui a identidade global: a cadeia se apoia em 5s de sobreposição por vez e
+// não sobrevive a quem fala só no começo e volta no fim. Identidade global continua
+// vindo do embedding de voz e de agrupar(), como no pyannote.
 const SEG_W = 10 * SR;                             // janela de segmentação (tamanho de treino)
+const SEG_RF = 991, SEG_HOP = 270;                 // campo receptivo e passo do modelo, em amostras
+const SEG_F = Math.floor((SEG_W - SEG_RF) / SEG_HOP) + 1;   // 589 frames para 10s
+const SEG_KEEP = 296;                              // frames novos por janela
+// O passo é 296 frames em vez de 5s redondos de propósito: 296×270 = 79920 amostras,
+// múltiplo exato do passo de frame, e assim o frame local j da janela w é o frame
+// global w×296+j sem arredondamento. Com 5s exatos (80000) o resto de 80 amostras
+// por janela viraria ~2,3s de deriva num áudio de 38 min.
+const SEG_STEP = SEG_KEEP * SEG_HOP;               // 79920 amostras (~4,995s)
+const SEG_OV = SEG_F - SEG_KEEP;                   // 293 frames de sobreposição
+const SEG_ON = 0.5, SEG_OFF = 0.35;                // histerese: entra em 0.5, sai em limiar-0.15
+const PERMS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
 const EMB_W = 3.0, EMB_STEP = 2.0, MIN_EMB = 0.7;  // janela deslizante de embedding de voz
 
 async function diarize(nspk) {
   const dur = audio.length / SR;
-  const raw = [];
-  for (let off = 0, i = 0; off < audio.length; off += SEG_W, i++) {
+
+  // probabilidade por frame dos 3 locutores locais, no eixo de tempo global
+  const nJan = Math.max(1, Math.ceil(Math.max(0, audio.length - SEG_W) / SEG_STEP) + 1);
+  const nF = (nJan - 1) * SEG_KEEP + SEG_F;
+  const P = [new Float32Array(nF), new Float32Array(nF), new Float32Array(nF)];
+  const escrito = new Uint8Array(nF);
+  const tFrame = g => (g * SEG_HOP + SEG_RF / 2) / SR;
+  let ultimoF = -1;
+
+  for (let w = 0; w < nJan; w++) {
+    const off = w * SEG_STEP;
     const chunk = audio.subarray(off, Math.min(off + SEG_W, audio.length));
-    if (chunk.length < SR) break;
+    if (chunk.length < SEG_RF + SEG_HOP) break;    // curta demais para render um frame
     const { logits } = await segModel(await segProc(chunk));
-    const base = off / SR;
-    for (const s of segProc.post_process_speaker_diarization(logits, chunk.length)[0]) {
-      const label = segModel.config.id2label[s.id];
-      // id 0 é NO_SPEAKER e ids 4+ são classes de fala sobreposta, nenhum é locutor real
-      if (!/^SPEAKER_\d+$/.test(label) || s.confidence <= 0.5) continue;
-      // guarda o rótulo local e a janela: só valem dentro da janela, mas impedem que
-      // a fusão abaixo cole falas de pessoas diferentes num trecho só
-      raw.push({ start: base + s.start, end: base + s.end, wi: i, local: label });
+    const nfw = logits.dims[1], nc = logits.dims[2], d = logits.data;
+
+    const col = [new Float32Array(nfw), new Float32Array(nfw), new Float32Array(nfw)];
+    const p = new Float64Array(nc);
+    for (let j = 0; j < nfw; j++) {
+      const o = j * nc;
+      // Softmax nas 7 classes. O grafo do pyannote já sai em log-softmax, e nesse
+      // caso a softmax é identidade (a soma dos exp dá 1), então a mesma conta serve
+      // para as duas convenções e não depende de adivinhar qual delas é.
+      let mx = -Infinity;
+      for (let k = 0; k < nc; k++) if (d[o + k] > mx) mx = d[o + k];
+      let sum = 0;
+      for (let k = 0; k < nc; k++) { p[k] = Math.exp(d[o + k] - mx); sum += p[k]; }
+      // id2label: 0 NO_SPEAKER, 1..3 SPEAKER_1..3, 4 {1,2}, 5 {1,3}, 6 {2,3}
+      col[0][j] = (p[1] + p[4] + p[5]) / sum;
+      col[1][j] = (p[2] + p[4] + p[6]) / sum;
+      col[2][j] = (p[3] + p[5] + p[6]) / sum;
     }
-    if (i % 4 === 0) { prog('diar', 'Detectando fala', off / audio.length * 35,
+
+    // custo por permutação na sobreposição, frame a frame. O onnx-asr soma a
+    // diferença no eixo do tempo ANTES do módulo, o que deixa uma voz no começo
+    // cancelar a outra no fim; aqui o módulo vem primeiro, que é o critério do
+    // permutate() do pyannote e não admite esse cancelamento.
+    let ordem = PERMS[0];
+    if (w > 0) {
+      const lim = Math.min(SEG_OV, nfw);
+      let melhor = Infinity;
+      for (const perm of PERMS) {
+        let custo = 0;
+        for (let j = 0; j < lim; j++) {
+          const g = w * SEG_KEEP + j;
+          for (let k = 0; k < 3; k++) custo += Math.abs(col[perm[k]][j] - P[k][g]);
+        }
+        if (custo < melhor) { melhor = custo; ordem = perm; }
+      }
+    }
+
+    // Fusão. Cada frame recebe contribuição de no máximo duas janelas, então a
+    // segunda escrita é a média das duas.
+    for (let j = 0; j < nfw; j++) {
+      const g = w * SEG_KEEP + j;
+      if (g >= nF) break;
+      for (let k = 0; k < 3; k++) {
+        const v = col[ordem[k]][j];
+        P[k][g] = escrito[g] ? (P[k][g] + v) / 2 : v;
+      }
+      escrito[g] = 1;
+      if (g > ultimoF) ultimoF = g;
+    }
+
+    if (w % 4 === 0) { prog('diar', 'Detectando fala', off / audio.length * 35,
       `${fmt(off / SR)} / ${fmt(dur)}`); await yield_(); }
   }
-  if (!raw.length) return [];
+  if (ultimoF < 0) return [];
 
-  // junta trechos colados que a janela partiu, mas só do mesmo locutor local
-  const segs = [raw[0]];
-  for (const s of raw.slice(1)) {
-    const last = segs.at(-1);
-    if (s.wi === last.wi && s.local === last.local && s.start - last.end < 0.15) last.end = Math.max(last.end, s.end);
-    else segs.push(s);
+  // Histerese por coluna, como o _find_segments do pyannote: entra em SEG_ON e só sai
+  // em SEG_OFF, para não picar o trecho a cada oscilação em volta do limiar.
+  // ativo[] conta quantos locutores estão acima do limiar no frame, e é o que marca
+  // sobreposição para a etapa de embedding.
+  const ativo = new Uint8Array(ultimoF + 1);
+  const porCol = [];
+  for (let k = 0; k < 3; k++) {
+    const lista = [];
+    let dentro = false, ini = 0, soma = 0, q = 0;
+    for (let g = 0; g <= ultimoF; g++) {
+      const pv = P[k][g];
+      if (!dentro && pv > SEG_ON) { dentro = true; ini = g; soma = 0; q = 0; }
+      else if (dentro && pv < SEG_OFF) {
+        dentro = false;
+        lista.push({ start: tFrame(ini), end: tFrame(g), local: `SPEAKER_${k + 1}`, conf: soma / (q || 1) });
+      }
+      if (dentro) { ativo[g]++; soma += pv; q++; }
+    }
+    if (dentro) lista.push({ start: tFrame(ini), end: tFrame(ultimoF), local: `SPEAKER_${k + 1}`, conf: soma / (q || 1) });
+    // junta trechos colados que a oscilação partiu, dentro da MESMA coluna: aqui o
+    // rótulo local já é coerente entre janelas, então não há risco de colar pessoas
+    // diferentes, que era o motivo do antigo guarda por índice de janela
+    const juntos = [];
+    for (const s of lista) {
+      const last = juntos.at(-1);
+      if (last && s.start - last.end < 0.15) { last.end = Math.max(last.end, s.end); last.conf = Math.max(last.conf, s.conf); }
+      else juntos.push(s);
+    }
+    porCol.push(juntos);
   }
+  const segs = porCol.flat().sort((a, b) => a.start - b.start || a.local.localeCompare(b.local));
+  if (!segs.length) return [];
   // Um embedding por janela deslizante dentro da fala, não um por trecho. É o que o
   // pyannote faz, e a densidade é o que torna a clusterização estável: medido em
   // 4 casos, com 1 embedding por trecho (0,15/s) nenhum min_cluster_size acerta,
   // e com janela de 2s (0,46/s) todos acertam.
+  // Fala sobreposta NÃO entra no embedding. Agora que a marginalização recupera a
+  // sobreposição, dois trechos podem cobrir o mesmo tempo, e um recorte dali
+  // misturaria duas vozes num vetor só, que é justamente o que envenena a
+  // clusterização. O pyannote zera esses frames (clean_frames = soma < 2) e volta a
+  // usar o trecho inteiro quando sobra pouco; aqui é a mesma regra, por trecho.
+  const gDe = t => Math.round((t * SR - SEG_RF / 2) / SEG_HOP);
+  const limpo = (a, b) => {
+    const gf = Math.min(ultimoF, gDe(b));
+    for (let g = Math.max(0, gDe(a)); g <= gf; g++) if (ativo[g] > 1) return false;
+    return true;
+  };
   const janelas = [];
+  let sobrepostas = 0;
   segs.forEach((s, si) => {
+    const antes = janelas.length;
     for (let t = s.start; t + MIN_EMB <= s.end; t += EMB_STEP) {
       const w = Math.min(EMB_W, s.end - t);
       if (w < MIN_EMB) break;
+      if (limpo(t, t + w)) janelas.push({ si, mid: t + w / 2, w });
+    }
+    if (janelas.length > antes) return;
+    for (let t = s.start; t + MIN_EMB <= s.end; t += EMB_STEP) {   // nada limpo: usa mesmo assim
+      const w = Math.min(EMB_W, s.end - t);
+      if (w < MIN_EMB) break;
       janelas.push({ si, mid: t + w / 2, w });
+      sobrepostas++;
     }
   });
   if (janelas.length < 2) return segs.map(s => ({ ...s, label: 'SPEAKER_1' }));
@@ -528,7 +656,11 @@ async function diarize(nspk) {
     s.label = melhor?.label ?? 'SPEAKER_1';
   }
   const nomes = new Set(segs.map(s => s.label));
-  log(`${segs.length} trechos de fala, ${janelas.length} janelas de voz, ${nomes.size} locutor(es).`);
+  let fOv = 0; for (let g = 0; g <= ultimoF; g++) if (ativo[g] > 1) fOv++;
+  log(`${segs.length} trechos de fala, ${janelas.length} janelas de voz, ${nomes.size} locutor(es).` +
+    (fOv ? ` Fala sobreposta em ${(fOv * SEG_HOP / SR).toFixed(1)}s (${(fOv / (ultimoF + 1) * 100).toFixed(1)}% do detectado), ` +
+           'que antes da marginalização do powerset era descartada.' : '') +
+    (sobrepostas ? ` ${sobrepostas} janela(s) de voz saíram de trecho sem áudio limpo e podem misturar vozes.` : ''));
   prog('diar', 'Diarização concluída', 100);
   return segs;
 }
@@ -872,8 +1004,13 @@ function buildTurns(words, segments) {
     const mid = e == null ? s : (s + e) / 2;
     let spk = null;
     if (segments?.length) {
-      const seg = segments.find(g => mid >= g.start && mid <= g.end)
-        ?? segments.reduce((a, b) => Math.abs((b.start + b.end) / 2 - mid) < Math.abs((a.start + a.end) / 2 - mid) ? b : a);
+      // Com a sobreposição recuperada, mais de um trecho pode conter a mesma palavra.
+      // O find() antigo pegava o primeiro na ordem do array, que é arbitrário; agora
+      // vence o locutor com maior probabilidade média no trecho.
+      const dentro = segments.filter(g => mid >= g.start && mid <= g.end);
+      const seg = dentro.length
+        ? dentro.reduce((a, b) => (b.conf ?? 0) > (a.conf ?? 0) ? b : a)
+        : segments.reduce((a, b) => Math.abs((b.start + b.end) / 2 - mid) < Math.abs((a.start + a.end) / 2 - mid) ? b : a);
       spk = seg.label;
     }
     const last = turns.at(-1);
