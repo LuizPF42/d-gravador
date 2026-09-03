@@ -1,8 +1,10 @@
 # Histórico de mudanças
 
-Datas no formato dia/mês/ano. As medições citadas estão detalhadas no `CLAUDE.md`.
+Datas no formato dia/mês/ano. As medições citadas estão detalhadas no `CLAUDE.md`, e a origem do que foi portado de outros projetos está em ["O que aproveitamos do Transcritório?"](README.md#o-que-aproveitamos-do-transcritório) no README.
 
 ## 02 e 03/09/2026
+
+A diarização desta rodada é **porte da costura de janelas do pyannote**, feita a partir do [`onnx-asr`](https://github.com/istupakov/onnx-asr) (MIT), biblioteca que encontramos por ela ser o que o [Transcritório](https://github.com/antrologos/Transcritorio) usa para rodar o Parakeet. Detalhes e crédito no README.
 
 ### A fala sobreposta deixou de ser jogada fora
 

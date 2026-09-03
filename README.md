@@ -145,6 +145,41 @@ O Whisper às vezes entra em loop e repete a mesma expressão dezenas de vezes, 
 
 O texto que aparece durante o processamento é apenas uma **prévia da janela corrente** e mostra repetição por natureza, porque inclui as sobreposições entre janelas que são descartadas na montagem final. Julgue o resultado pelo texto final, não pela prévia.
 
+## O que aproveitamos do Transcritório?
+
+O [Transcritório](https://github.com/antrologos/Transcritorio) (Rogério Jerônimo Barbosa, IESP-UERJ/CERES, MIT) resolve o mesmo problema deste repositório por outro caminho: é um programa de desktop em Python que se instala na máquina, com WhisperX, pyannote e um estúdio de revisão completo. Este aqui é uma página de navegador de arquivo único. São arquiteturas incompatíveis, e **nenhuma linha de código dele foi copiada para cá.**
+
+Mesmo assim ele foi decisivo, de um jeito indireto que vale registrar.
+
+**Ele nos levou ao `onnx-asr`.** O Transcritório usa a biblioteca [`onnx-asr`](https://github.com/istupakov/onnx-asr) (Ilya Stupakov, MIT) para rodar o Parakeet. Ao ler o código dele para entender essa parte, descobrimos que o `onnx-asr` também reimplementa o pyannote em matemática de vetores pura, sem PyTorch e sem GPU. **É de lá que veio a costura das janelas de diarização desta versão**, portada quase linha por linha:
+
+| do `onnx-asr` | o que virou aqui |
+|---|---|
+| `merge_spk_probs` | a marginalização do powerset, que recuperou a fala sobreposta |
+| `reorder` | o casamento dos rótulos locais por permutação |
+| `fuse` | a fusão pela média na região de sobreposição |
+| `_find_segments` | a binarização por histerese (entra em 0,5, sai em 0,35) |
+
+Uma divergência consciente: o `onnx-asr` soma a diferença no eixo do tempo **antes** do módulo, o que deixa uma voz no começo cancelar a outra no fim. Aqui o módulo vem primeiro, que é o critério do `permutate()` do pyannote e não admite esse cancelamento.
+
+Do [`pyannote-audio`](https://github.com/pyannote/pyannote-audio) (CNRS, MIT) veio direto a regra de tirar a fala sobreposta do cálculo de voz, com o mesmo fallback de usar o trecho inteiro quando não sobra nada limpo.
+
+**Ele nos poupou de reescrever 763 linhas.** Ler a diarização do Transcritório mostrou que ele chama o pipeline real do pyannote; seguir daí até o código-fonte do pyannote mostrou que o agrupamento deste repositório **já implementava a mesma mecânica** (a heurística de `min_cluster_size`, o corte no limiar, a separação entre grupos grandes e pequenos, a reatribuição ao centróide mais próximo). Havia um plano de portar aquilo. Não precisava.
+
+**Ele reclassificou o Parakeet no navegador.** O laço de decodificação do transdutor TDT, que parecia exigir uma arquitetura nova na biblioteca de modelos, são **~30 linhas** no `onnx-asr` mais uma especialização de 2 linhas, e o pré-processamento de áudio já vem como grafo ONNX. Ou seja: é viável. O que barra hoje é outra coisa, o encoder de 2,27 GB em fp32 sem variante quantizada publicada, que estoura a memória do navegador. Não implementado, mas deixou de ser um problema de arquitetura e passou a ser um problema de tamanho de arquivo.
+
+### O que olhamos e decidimos não trazer
+
+- **A métrica de cobertura dele.** É `último timestamp ÷ duração`, que só detecta corte no fim do áudio. As duas checagens deste repositório são mais rigorosas, porque a perda perigosa é o bloco que desaparece no meio e deixa a linha do tempo contínua e plausível.
+- **O fatiamento do Parakeet dele** (janela de 170 s, 5 s de sobreposição, emenda no ponto médio sempre em fronteira de palavra). É um bom algoritmo, mas só faz sentido quando existir Parakeet aqui.
+- **O projeto em pasta no disco e o estúdio de revisão em Qt.** São o produto dele, e dependem de escrita em disco e de janelas nativas. Uma página de navegador não sustenta isso, e tentar imitar daria uma versão pior da mesma coisa.
+
+### O caminho de volta
+
+Na direção contrária há uma lacuna clara: o Transcritório mede velocidade em detalhe e **não mede acurácia em nenhum lugar** do repositório, e o motor Parakeet dele está marcado como experimental justamente à espera dessa comparação. Este repositório tem clipe de gabarito reproduzível e taxa de erro medida por modelo. É a contribuição mais óbvia a oferecer, e é medição, não código.
+
+> Os três projetos citados são MIT, o que torna o porte limpo desde que a origem seja creditada, que é o propósito desta seção. **Este repositório ainda não tem arquivo `LICENSE`**, e isso vale resolver antes de qualquer contribuição em qualquer direção.
+
 ## Histórico
 
 As mudanças, com as medições que as justificam, estão no [`CHANGELOG.md`](CHANGELOG.md). As notas técnicas de decisão, incluindo o que foi testado e descartado, estão no [`CLAUDE.md`](CLAUDE.md).
