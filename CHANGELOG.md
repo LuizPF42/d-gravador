@@ -1,0 +1,77 @@
+# Histórico de mudanças
+
+Datas no formato dia/mês/ano. As medições citadas estão detalhadas no `CLAUDE.md`.
+
+## 02 e 03/09/2026
+
+### A fala sobreposta deixou de ser jogada fora
+
+O modelo que detecta vozes classifica cada pedacinho de áudio em 7 categorias: ninguém falando, locutor 1, 2, 3, e três combinações de duas pessoas falando ao mesmo tempo. O app **descartava as combinações**, e com isso todo trecho em que duas pessoas se atropelavam simplesmente desaparecia da separação de falantes. Em entrevista, atropelo é o normal.
+
+Agora a probabilidade das combinações entra nas duas pessoas envolvidas, que é a leitura correta: um pedaço marcado como "locutor 1 e locutor 2" é evidência a favor dos dois, não evidência de que ninguém falou.
+
+Consequência obrigatória: como dois trechos podem passar a cobrir o mesmo instante, o cálculo da impressão digital da voz ignora os momentos de atropelo, porque um recorte dali misturaria duas vozes num vetor só. Quando um trecho não tem nenhum instante limpo, ele é usado mesmo assim e o log avisa, porque a atribuição de locutor dele é menos confiável.
+
+### As janelas de análise passaram a se sobrepor
+
+Antes o áudio era analisado em pedaços de 10 segundos encostados um no outro. Agora eles se sobrepõem pela metade e a região comum é fundida pela média, como faz o pyannote original: cada instante passa a ter duas medições independentes em vez de uma.
+
+Para fundir é preciso antes resolver um detalhe que não é óbvio: os rótulos "locutor 1, 2, 3" valem **só dentro de cada janela**, então o locutor 1 de uma pode ser o locutor 2 da seguinte. Fundir sem descobrir qual é qual misturaria duas pessoas na mesma coluna, o que é pior que não fundir. O app agora testa as 6 combinações possíveis e fica com a que casa melhor na região de sobreposição.
+
+**Isso vale sozinho, e foi medido com controle.** Num teste com resposta conhecida (locutor A de 0 a 12s, B de 13 a 24s, com os rótulos embaralhados a cada janela de propósito):
+
+| | trechos encontrados | início do locutor B |
+|---|---|---|
+| com o casamento de rótulos | 2 (correto) | 13,01 s (verdade: 13,00) |
+| sem o casamento | 4 | 14,97 s |
+
+Sem o casamento, quase **2 segundos de fala foram apagados** na emenda entre janelas, porque a média misturou a voz de um com o silêncio do outro e o resultado caiu abaixo do limite de detecção.
+
+### Efeitos colaterais medidos
+
+- Os trechos de fala caíram de **75 para 34** no mesmo áudio, com os mesmos 2 locutores: a fusão junta fragmentos que antes saíam picados.
+- O custo é **+11%** nessa etapa. Menos do que parece porque detectar vozes é só 7% do tempo de diarização; calcular a impressão digital das vozes é 90%.
+- A montagem dos turnos precisou de critério de desempate: com trechos sobrepostos, mais de um pode conter a mesma palavra, e antes vencia o primeiro da lista, que é arbitrário. Agora vence o locutor com maior probabilidade média no trecho.
+
+**O que ainda não foi feito:** isso foi validado com dados fabricados de resposta conhecida e num clipe sintético, mas **não** nas gravações reais de reunião de 38 minutos.
+
+### Servidor local: o WASM passou a usar vários núcleos
+
+Descoberta com o maior efeito da rodada, e não tem nada a ver com o código do app.
+
+Existem dois cabeçalhos HTTP (`Cross-Origin-Opener-Policy` e `Cross-Origin-Embedder-Policy`) que autorizam o navegador a usar **vários núcleos do processador**. Sem eles, o runtime que executa os modelos roda em um núcleo só. Como calcular a impressão digital das vozes é 90% do custo da diarização, e é justamente essa parte que estava presa num núcleo, o efeito é grande.
+
+Medido num i5-1240P, com duas origens no ar ao mesmo tempo e rodadas alternadas entre elas para que a instabilidade da máquina não falseasse o resultado:
+
+| | núcleos usados | tempo por cálculo de voz | tempo por detecção |
+|---|---|---|---|
+| sem os cabeçalhos | 1 | 1548 a 1576 ms | 361 a 410 ms |
+| com os cabeçalhos | 4 | 524 a 552 ms | 174 a 180 ms |
+
+**2,9× mais rápido no cálculo de voz, 2,2× na detecção.** Numa separação de falantes de 2 minutos de áudio, isso é a diferença entre cerca de 97 e cerca de 35 segundos.
+
+### `servir.py` novo, e `servir.mjs` atualizado
+
+- **`servir.py`** (novo): serve a pasta com os cabeçalhos, usando só a biblioteca padrão do Python. Existe porque o `servir.mjs` precisa de Node, que não está instalado em toda máquina, e porque o `py -m http.server` não manda os cabeçalhos.
+- **`servir.mjs`**: passou a mandar os mesmos cabeçalhos. **Não foi executado**, porque não há Node na máquina de referência.
+
+Verificado que nada quebra com os cabeçalhos ligados: a biblioteca continua carregando do CDN, os modelos continuam baixando do HuggingFace, o Web Worker herda a política e o app abre normalmente, sem erro no console.
+
+**Atenção ao medir tempo:** `py -m http.server` serve igual mas sem os cabeçalhos, e a diarização fica cerca de 3× mais lenta. Qualquer número tirado dele não é comparável. Digitar `crossOriginIsolated` no console do navegador diz na hora em qual dos dois você está.
+
+Isso **não ajuda ao abrir o arquivo direto do disco** (`file://`), onde não existe cabeçalho nenhum: lá o processamento segue em um núcleo só.
+
+### Correções de documentação
+
+Três coisas que estavam registradas erradas ou de forma que induzia a erro:
+
+- **A cobertura de 94% no clipe de referência não é defeito.** O clipe tem 15 pausas de 0,4 segundo entre as falas, o que é 5% do total por construção. E a interface mostra o menor dos dois números de cobertura que calcula, o que confundia: o checklist pedia "cobertura de palavras em 100%" enquanto a tela mostrava a de tempo. O que indica regressão ali é **aviso**, não o número.
+- **Não conte palavras contra o clipe de referência sem desfazer a normalização de número.** O gabarito escreve por extenso e o app escreve em dígito (`quarenta e sete` → `47`), o que deflaciona a contagem em 13 palavras e faz parecer que houve perda. Somando de volta dá exatamente as 308 esperadas.
+- **O whisper-small roda no laptop de vídeo integrado com a mesma qualidade da placa dedicada**: 16 de 16 turnos com locutor correto, zero palavra perdida, e exatamente os mesmos três erros de transcrição. O laptop só paga em tempo. Reforça o small como padrão até em máquina fraca, onde o base falha feio.
+
+### Duas hipóteses testadas e descartadas
+
+Ficam registradas para não serem reinvestigadas:
+
+- **Faltava uma normalização no cálculo da voz?** Não. A biblioteca já subtrai a média por banda de frequência, e a configuração do modelo é justamente a que liga esse comportamento. A diferença de limiar em relação ao pyannote original tem outra causa.
+- **Valia portar o agrupamento do pyannote?** Não, porque já está portado. O código original usa só matemática de vetores, sem GPU e sem biblioteca pesada, e faz exatamente o que este repositório já fazia. O que de fato falta é como o pyannote calcula a voz: ele passa uma máscara de quais instantes pertencem a cada pessoa **para dentro** do modelo, e o modelo usado aqui não tem essa entrada.
