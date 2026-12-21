@@ -1,7 +1,7 @@
 # D·Gravador
 
 <p align="center">
-  <img src="logo.png" width="88" height="88" alt="Monograma D·">
+  <img src="logo.png" width="150" height="150" alt="Monograma D·">
 </p>
 
 **Transcrição de áudio para pesquisa qualitativa.** O D·Gravador separa as falas por participante e exporta áudio e texto sincronizados. Abra o `index.html` para usar o aplicativo no navegador. Os cinco passos são Modo, Configurações, Arquivos, Estimativa e Confirmação.
