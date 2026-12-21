@@ -31,7 +31,7 @@ A thread principal só decodifica o áudio (Web Audio não existe em worker), tr
 
 > Cuidado ao medir responsividade pelo navegador: `requestAnimationFrame` e `setInterval` são congelados em aba de segundo plano, e isso me deu um falso "8,9 s de bloqueio". `MessageChannel` não sofre esse throttling.
 
-**No motor `local`, transcrição e diarização rodam em paralelo** (`Promise.all`), como no demo oficial: a diarização usa WASM e a transcrição usa WebGPU, então uma ocupa a CPU enquanto a outra ocupa a GPU. A estimativa do passo 4 reflete isso: o total é o da etapa mais lenta, não a soma. Duas barras de progresso, porque uma só seria disputada pelas duas etapas.
+**No motor `local`, transcrição e diarização rodam em paralelo** (`Promise.allSettled`), como no demo oficial: a diarização usa WASM e a transcrição usa WebGPU, então uma ocupa a CPU enquanto a outra ocupa a GPU. A estimativa do passo 4 reflete isso: o total é o da etapa mais lenta, não a soma. Duas barras de progresso, porque uma só seria disputada pelas duas etapas.
 
 
 O worker limita progresso e prévia a 10 mensagens por segundo por canal. Sem isso são milhares de mensagens por execução, uma por token gerado.
@@ -194,6 +194,9 @@ Não foi possível testar WebGPU fora do navegador, então não se sabe se `q4` 
 - **Perda de dispositivo WebGPU** chega como texto interno do Dawn (`A valid external Instance reference no longer exists`), que não diz nada a ninguém — é a mesma armadilha do `ErrorEvent` vazio. `friendly()` traduz, e o `unhandledrejection` do worker passa por ele em vez de despejar a mensagem crua.
 - Os cortes do OpenRouter procuram uma pausa nos últimos cinco segundos de cada bloco de três minutos.
 - A estimativa remota usa o histórico por serviço após a primeira medição.
+- **Falha de uma etapa.** Quem falha aborta a outra por `envio`, com o erro original como motivo. A diarização confere o sinal a cada janela. Se só a diarização falhar, o texto pronto é entregue sem falantes. No OpenRouter, a falha da diarização ainda interrompe os envios que faltam, para não gerar cobrança.
+- **Os pesos do TAGARELA passam por `getModelFile` do parakeet.js, que grava no IndexedDB.** Medido em Chromium com um arquivo de 650 MB e cabeçalho de cache de um ano: o cache HTTP não o guarda, e duas visitas deram dois downloads. Com 20 MB, deram um.
+- **Autorização de envio.** `decode()` redesenha a confirmação quando troca o áudio, o que desmarca a caixa. `carga` descarta o carregamento que não é o mais recente.
 - As preferências v2 são filtradas na leitura. Nunca salvar a chave de API.
 - **Concorrência**: flag `running` guarda `decode`, `loadUrl` e o botão de execução; iniciar com gravação em curso é recusado.
 - `log()` faz `append` de nó, nunca `innerHTML +=`, porque `#log` é live region.
