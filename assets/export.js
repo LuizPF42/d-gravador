@@ -111,11 +111,12 @@ self.configurarExportacao = ({ $, fmt, fmtDur, getResult }) => {
       const end = Math.max(begin, toMs(turn.end, begin));
       const text = turn.text.replace(/\r\n?/g, '\n');
       let code;
+      // Um código por nome exibido. Dar o mesmo nome a dois grupos de voz é como se corrige
+      // uma pessoa que a diarização partiu em duas.
       if (turn.speaker != null) {
-        if (!codes.has(turn.speaker)) codes.set(turn.speaker, {
-          guid: qdpxGuid(), name: speakerName(turn.speaker)
-        });
-        code = codes.get(turn.speaker);
+        const nome = speakerName(turn.speaker);
+        if (!codes.has(nome)) codes.set(nome, { guid: qdpxGuid(), name: nome });
+        code = codes.get(nome);
       }
       const speaker = code?.name.replace(/\s+/g, ' ');
       const line = turnLine(text, speaker, begin / 1000, includeTime);
@@ -210,9 +211,9 @@ self.configurarExportacao = ({ $, fmt, fmtDur, getResult }) => {
     const codes = new Map();
     const aliases = new Map();
     for (const { speaker } of turns) {
-      if (speaker == null || codes.has(speaker)) continue;
+      if (speaker == null || codes.has(disp(speaker))) continue;
       const alias = 'Participante ' + (codes.size + 1);
-      codes.set(speaker, { guid: qdpxGuid(), name: censor ? alias : disp(speaker) });
+      codes.set(disp(speaker), { guid: qdpxGuid(), name: censor ? alias : disp(speaker) });
       if (censor && Object.hasOwn(names, speaker)) {
         const name = names[speaker].normalize('NFC').toLocaleLowerCase('pt-BR');
         aliases.set(name, aliases.has(name) ? '[nome censurado]' : alias);
@@ -227,7 +228,7 @@ self.configurarExportacao = ({ $, fmt, fmtDur, getResult }) => {
     const lines = [], selections = [];
     let position = 0;
     for (const [index, turn] of turns.entries()) {
-      const code = codes.get(turn.speaker);
+      const code = turn.speaker != null ? codes.get(disp(turn.speaker)) : null;
       const original = turn.text.replace(/\r\n?/g, '\n').trim().normalize('NFC');
       const text = pattern ? original.replace(pattern, name =>
         aliases.get(name.toLocaleLowerCase('pt-BR')) ?? '[nome censurado]') : original;
