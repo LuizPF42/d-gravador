@@ -61,7 +61,10 @@ for (const k of ['model', 'device', 'lang', 'diar', 'nspk', 'dec'])
   if (Object.hasOwn(saved, k)) S[k] = saved[k];
 const primeiraVisita = !Object.keys(saved).length;
 saved = null;
-const save = () => { try { localStorage.setItem(LS, JSON.stringify({ ...S, engine: 'local' })); } catch {} };
+// Armazenamento cheio ou bloqueado não pode derrubar nada: o histórico é gravado na
+// chegada do resultado, e uma exceção ali fazia a transcrição pronta não aparecer.
+const gravar = (chave, valor) => { try { localStorage.setItem(chave, JSON.stringify(valor)); } catch {} };
+const save = () => gravar(LS, { ...S, engine: 'local' });
 save();
 
 // Tamanho real do download por modelo e backend, conferido na API do HuggingFace
@@ -99,7 +102,7 @@ const RATE_PADRAO = {
 function learnRate(key, audioS, wallS) {
   if (wallS < 1 || audioS < 5) return;
   RATES[key] = RATES[key] ? (RATES[key] + audioS / wallS) / 2 : audioS / wallS;
-  localStorage.setItem(LSR, JSON.stringify(RATES));
+  gravar(LSR, RATES);
 }
 const rateKey = (stage, c) => stage === 'diar' ? 'diar'
   : c.engine === 'local' ? `asr|${c.model}|${c.device}` : c.engine;
@@ -153,14 +156,14 @@ function podeAvancar(de) {
       if (c.device === 'wasm') {
         return aviso('Aviso: na CPU o large-v3-turbo usa o encoder fp32 de 2,4 GB e trava na criação da ' +
           'sessão, medido aqui: baixa tudo e congela com o runtime de 32 bits no teto de 4 GB.\n\n' +
-          'Em WebGPU ele agora carrega em fp16 (1,6 GB). Troque o backend, ou clique em Próximo de novo ' +
+          'Em WebGPU ele agora carrega em fp16 (1,6 GB). Troque o backend, ou clique em Continuar de novo ' +
           'para tentar na CPU mesmo assim.', $('model'));
       }
       return aviso('Aviso: o large-v3-turbo em WebGPU passou a usar encoder e decoder fp16 (1,6 GB de ' +
         'download). A combinação foi demonstrada funcionando no projeto da biblioteca, mas ainda não foi ' +
         'validada nesta máquina, e exige placa com suporte a fp16.\n\n' +
         'Se o texto sair vazio ou degradado, volte para o small. Para continuar ' +
-        'com o turbo, clique em Próximo de novo.', $('model'));
+        'com o turbo, clique em Continuar de novo.', $('model'));
     }
     if (c.engine !== 'local' && !$('apiKey').value.trim())
       return aviso('Informe a chave de API do ' + REMOTOS[c.engine].nome + '.', $('apiKey'));
@@ -181,6 +184,7 @@ document.querySelector('[role="radiogroup"]').addEventListener('change', e => {
   marcarEngine();
 });
 function marcarEngine() {
+  document.querySelector(`input[name="engine"][value="${S.engine}"]`).checked = true;
   document.querySelectorAll('.card.pick').forEach(c => c.classList.toggle('sel', c.dataset.engine === S.engine));
 }
 
@@ -329,7 +333,7 @@ let worker = null, modo = '';                      // 'worker módulo' | 'worker
 let enviarAoCompute = null, computeReady;
 
 let running = false, lastTurns = null, lastSecs = 0, result = null, names = {}, memWorker = '';
-let resultRecording = null;
+let resultRecording = null, resultLabel = '';
 
 // Worker morto não ressuscita sozinho: sem recriar, uma falha deixava o app
 // inutilizável até recarregar a página, e como o PCM tinha sido transferido, nem
@@ -449,6 +453,7 @@ const aoReceber = e => {
     if (d.tAsr) learnRate(rateKey('asr', c), d.duration, d.tAsr);
     names = Object.create(null); lastTurns = d.turns; lastSecs = d.secs; lastCobertura = d.cobertura ?? 1;
     resultRecording = { blob: sourceBlob, name: audioName, duration: d.duration };
+    resultLabel = nomeCurto(c);
     $('qdpx-status').textContent = '';
     registrarExecucao(c, d);
     result = {
@@ -467,6 +472,7 @@ function terminou() { running = false; $('run').disabled = !enviarAoCompute; }
 
 // ---- passo 3: entrada de áudio -----------------------------------------------
 let audioDur = 0, audioName = '', sourceBlob = null;
+let carga = 0;                                     // só o carregamento mais recente pode valer
 
 function decodeFail(err) {
   audioDur = 0; audioName = ''; sourceBlob = null;
@@ -475,23 +481,36 @@ function decodeFail(err) {
 }
 async function decode(blob, name) {
   if (running) return;
+  const id = ++carga;
   $('to4').disabled = true;
   audioDur = 0;
-  if (!(await computeReady) || !enviarAoCompute) return;
+  if (!(await computeReady) || !enviarAoCompute || id !== carga) return;
   $('fileinfo').textContent = 'Decodificando…';
   const ctx = new AudioContext({ sampleRate: SR });   // Web Audio só existe na thread principal
-  const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
-  await ctx.close();
+  let buf;
+  try { buf = await ctx.decodeAudioData(await blob.arrayBuffer()); }
+  catch (e) { if (id !== carga) return; throw e; }
+  finally { ctx.close(); }
+  if (id !== carga) return;
   // Transfere o PCM em vez de clonar: numa reunião de 38 min são 144 MB, e manter uma
   // cópia aqui só para poder reenviar depois de uma falha custava esse tanto o tempo
   // todo. Para recuperar, o worker recriado recebe o áudio de uma nova decodificação
   // a partir do blob original, que é pequeno.
   const pcm = new Float32Array(buf.getChannelData(0));
+  // Média dos canais. Gravador com um microfone por pessoa põe cada voz num canal, e
+  // ficar só com o primeiro apagava a outra.
+  const nc = buf.numberOfChannels;
+  for (let k = 1; k < nc; k++) { const ch = buf.getChannelData(k); for (let i = 0; i < pcm.length; i++) pcm[i] += ch[i]; }
+  if (nc > 1) for (let i = 0; i < pcm.length; i++) pcm[i] /= nc;
   audioDur = pcm.length / SR; audioName = name; sourceBlob = blob;
   enviarAoCompute({ t: 'audio', pcm }, [pcm.buffer]);
   $('to4').disabled = false;
   $('fileinfo').innerHTML = `<b>${esc(name)}</b> · ${fmtDur(audioDur)} de áudio · ${MB(blob.size)}`;
   renderHist();                                    // já mostra execuções anteriores deste arquivo
+  // Uma URL lenta pode terminar com a pessoa já na confirmação. Redesenhar mostra o
+  // arquivo novo e desmarca a autorização, que tinha sido dada para o anterior.
+  if (passo === 4) renderEst();
+  if (passo === 5) renderResumo();
 }
 $('file').onchange = e => e.target.files[0] && decode(e.target.files[0], e.target.files[0].name).catch(decodeFail);
 const drop = $('drop');
@@ -511,6 +530,7 @@ async function loadUrl() {
   if (!u) return;
   if (/youtube\.com|youtu\.be/i.test(u))
     return void ($('fileinfo').innerHTML = '<span class="warn">YouTube não entrega o áudio ao navegador. Baixe com <code>yt-dlp -x "URL"</code> e carregue o arquivo.</span>');
+  const id = ++carga;
   try {
     $('fileinfo').textContent = 'Baixando…';
     const res = await fetch(u);
@@ -521,14 +541,17 @@ async function loadUrl() {
       const parts = []; let got = 0;
       const reader = res.body.getReader();
       for (;;) { const { done, value } = await reader.read(); if (done) break;
+        if (id !== carga) return void reader.cancel();
         parts.push(value); got += value.length;
         $('fileinfo').textContent = `Baixando… ${MB(got)} / ${MB(total)}`; }
       blob = new Blob(parts, { type: (res.headers.get('content-type') ?? '').split(';')[0] });
     } else blob = await res.blob();
     let name = decodeURIComponent(new URL(u, location.href).pathname.split('/').pop() || '') || 'audio-url';
     if (!/\.[a-z0-9]{2,4}$/i.test(name)) name += EXT_BY_MIME[blob.type] ?? '';
+    if (id !== carga) return;
     await decode(blob, name).catch(decodeFail);
   } catch (e) {
+    if (id !== carga) return;
     $('fileinfo').innerHTML = `<span class="err">${e.name === 'TypeError' && /fetch/i.test(e.message)
       ? 'O servidor dessa URL não permite acesso de navegador (CORS). Baixe o arquivo e carregue manualmente.'
       : 'Falha ao baixar: ' + esc(e.message)}</span>`;
@@ -551,7 +574,8 @@ $('rec').onclick = async () => {
     stream.getTracks().forEach(t => t.stop());
     const mime = recorder.mimeType || 'audio/webm';
     recorder = null; $('rec').textContent = '● Gravar do microfone';
-    await decode(new Blob(chunks, { type: mime }), 'gravacao.' + (mime.includes('ogg') ? 'ogg' : 'webm')).catch(decodeFail);
+    // O Safari grava em MP4, e a extensão vai para a mídia dentro do QDPX.
+    await decode(new Blob(chunks, { type: mime }), 'gravacao' + (EXT_BY_MIME[mime.split(';')[0]] ?? '.webm')).catch(decodeFail);
   };
   recorder.start(); $('rec').textContent = '■ Parar gravação';
 };
@@ -658,7 +682,7 @@ function registrarExecucao(c, d) {
     cobertura: d.cobertura ?? 1,
   });
   HIST = HIST.slice(0, 20);
-  localStorage.setItem(LSH, JSON.stringify(HIST));
+  gravar(LSH, HIST);
   renderHist();
 }
 function renderHist() {
@@ -679,7 +703,7 @@ function renderHist() {
       <td style="color:${h.cobertura < 0.9 ? 'var(--warn)' : 'inherit'}">${(h.cobertura * 100).toFixed(0)}%</td>
     </tr>`).join('')}</table>`;
 }
-$('limparHist').onclick = () => { HIST = []; localStorage.removeItem(LSH); $('hist').hidden = true; };
+$('limparHist').onclick = () => { HIST = []; try { localStorage.removeItem(LSH); } catch {} $('hist').hidden = true; };
 
 // ---- resultado ------------------------------------------------------------------
 const disp = s => s == null ? '—' : (names[s] ?? String(s).replace(/^SPEAKER[_ ]?/, 'Locutor '));
@@ -690,10 +714,12 @@ function render() {
   const palavras = turns.reduce((a, t) => a + (t.text.trim() ? t.text.trim().split(/\s+/).length : 0), 0);
   $('stats').textContent = `${turns.length} turno(s)` + (spks.length ? ` · ${spks.length} locutor(es)` : '') +
     ` · ${palavras} palavras`;
-  const c = cfg();
+  // Dados da execução, e não da tela: renomear um falante redesenha a ficha depois de a
+  // pessoa já ter trocado o modelo ou carregado outro áudio.
+  const { duration } = resultRecording;
   $('ficha').innerHTML =
-    `<b>Levou ${fmtDur(lastSecs)}</b> para ${fmtDur(audioDur)} de áudio, ${(audioDur / lastSecs).toFixed(1)}× tempo real` +
-    ` · ${esc(nomeCurto(c))}` +
+    `<b>Levou ${fmtDur(lastSecs)}</b> para ${fmtDur(duration)} de áudio, ${(duration / lastSecs).toFixed(1)}× tempo real` +
+    ` · ${esc(resultLabel)}` +
     ` · cobertura <b style="color:${lastCobertura < 0.9 ? 'var(--warn)' : 'inherit'}">${(lastCobertura * 100).toFixed(0)}%</b>` +
     (modo !== 'worker módulo' ? ` · modo ${esc(modo)}` : '');
   $('turns').innerHTML = turns.map(t => `
@@ -718,7 +744,7 @@ self.configurarExportacao({
   $, fmt, fmtDur,
   getResult: () => resultRecording && lastTurns ? {
     recording: resultRecording, turns: lastTurns, result, names, disp,
-    modelLabel: nomeCurto(cfg()), seconds: lastSecs, coverage: lastCobertura, mode: modo,
+    modelLabel: resultLabel, seconds: lastSecs, coverage: lastCobertura, mode: modo,
     includeTime: $('export-time').checked, censor: $('qualilab-redact').checked,
   } : null,
 });
@@ -726,6 +752,9 @@ self.configurarExportacao({
 // ---- init ---------------------------------------------------------------------
 
 marcarEngine(); syncCfg(); irPara(1);
+// Ao voltar pelo histórico, o navegador restaura o rádio depois deste script e a tela
+// mostrava um modo marcado e outro valendo.
+addEventListener('pageshow', marcarEngine);
 computeReady = iniciarCompute().then(pronto => {
   $('run').disabled = !pronto;
   return pronto;
