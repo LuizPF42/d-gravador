@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- D·Gravador · Código original sob licença MIT. Consulte LICENSE e THIRD-PARTY-NOTICES.md. -->
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
@@ -489,6 +490,8 @@ async function loadDiarizer() {
 // a aba. O pyannote foi treinado em janelas de 10s, então processamos em janelas e
 // reidentificamos o locutor globalmente por embedding de voz. Pico medido: ~380 MB.
 //
+// Código adaptado de onnx-asr (Copyright (c) 2025 Ilya Stupakov, MIT)
+// e pyannote.audio (Copyright (c) 2020 CNRS, MIT). Consulte LICENSES/.
 // A COSTURA DAS JANELAS é porte do pyannote, via onnx-asr (models/pyannote.py), e são
 // três coisas que só funcionam juntas:
 //

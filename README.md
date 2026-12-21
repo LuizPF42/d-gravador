@@ -1,6 +1,8 @@
 # D·Gravador
 
-<img src="logo.png" width="88" height="88" alt="Monograma D·">
+<p align="center">
+  <img src="logo.png" width="88" height="88" alt="Monograma D·">
+</p>
 
 **Transcrição de áudio para pesquisa qualitativa.** O D·Gravador separa as falas por participante e exporta áudio e texto sincronizados. Abra o `index.html` para usar o aplicativo no navegador. Os cinco passos são Modo, Configurações, Arquivos, Estimativa e Confirmação.
 
@@ -152,6 +154,10 @@ Uma divergência consciente: o `onnx-asr` soma a diferença no eixo do tempo **a
 Do [`pyannote-audio`](https://github.com/pyannote/pyannote-audio) (CNRS, MIT) veio direto a regra de tirar a fala sobreposta do cálculo de voz, com o mesmo fallback de usar o trecho inteiro quando não sobra nada limpo.
 
 A leitura do pipeline também ajudou a conferir a lógica de agrupamento de vozes. A implementação experimental atual do TAGARELA usa o **parakeet.js** e os pesos ONNX INT8 descritos na seção de modelos locais. [parakeet.js](https://github.com/ysdede/parakeet.js)
+
+## Licença
+
+O código original do D·Gravador está sob a [licença MIT](LICENSE). Consulte os [avisos de terceiros](THIRD-PARTY-NOTICES.md) para as atribuições e licenças do código adaptado e das dependências.
 
 ## Histórico
 
