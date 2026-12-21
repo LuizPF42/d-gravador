@@ -169,8 +169,11 @@ As mudanças estão no [histórico](docs/CHANGELOG.md). A arquitetura, as mediç
 |---|---|
 | [`index.html`](index.html) | Tela e ponto de entrada do aplicativo |
 | [`assets/app.css`](assets/app.css) | Estilos da interface |
-| [`assets/app.js`](assets/app.js) | Interface, entrada de áudio e exportações |
-| [`assets/compute.js`](assets/compute.js) | Transcrição e diarização no worker ou na página |
+| [`assets/app.js`](assets/app.js) | Interface, entrada de áudio e controle do worker |
+| [`assets/transcription.js`](assets/transcription.js) | Modelos locais e serviços de transcrição |
+| [`assets/diarization.js`](assets/diarization.js) | Separação de falantes e montagem dos turnos |
+| [`assets/export.js`](assets/export.js) | Cópia e exportações TXT, SRT, VTT, JSON e QDPX |
+| [`assets/compute.js`](assets/compute.js) | Coordenação da transcrição e da diarização no worker ou na página |
 | [`assets/logo.png`](assets/logo.png) | Monograma e favicon |
 | [`scripts/`](scripts/) | Servidores locais em Python e Node.js |
 | [`docs/`](docs/) | Histórico e notas técnicas |

@@ -1,0 +1,258 @@
+'use strict';
+
+self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, memoria, buildTurns }) => {
+  let asr = null, asrKey = '';
+
+  async function loadTagarela(c) {
+    const cdn = 'https://cdn.jsdelivr.net/npm/';
+    const base = 'https://huggingface.co/' + c.model + '/resolve/6235416f71c11eeaf81c534c9a78b1ebd38ecdb9/';
+    prog('asr', 'Carregando TAGARELA', null, 'Até 673 MB no primeiro uso');
+    const { fromUrls } = await import(cdn + 'parakeet.js@1.4.4/+esm');
+    const model = await fromUrls({
+      encoderUrl: base + 'encoder-model.int8.onnx',
+      decoderUrl: base + 'decoder_joint-model.int8.onnx',
+      tokenizerUrl: base + 'vocab.txt',
+      preprocessorUrl: base + 'nemo128.onnx',
+      preprocessorBackend: 'onnx',
+      backend: c.device === 'webgpu' ? 'webgpu-hybrid' : 'wasm',
+      cpuThreads: crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1,
+      wasmPaths: cdn + 'onnxruntime-web@1.24.1/dist/',
+    });
+    return {
+      transcribe: pcm => model.transcribeLongAudio(pcm, SR, {
+        returnTimestamps: 'word', chunkLengthS: 40, enableProfiling: false,
+      }),
+      dispose: () => Promise.allSettled([
+        model.encoderSession.release(), model.joinerSession.release(),
+        model.onnxPreprocessor?.session?.release(),
+      ]),
+    };
+  }
+
+  async function loadASR(c) {
+    const key = `${c.model}|${c.device}|${c.tagarela ? 'int8' : c.dec}`;
+    if (asrKey === key) return;
+    // Sem isto, trocar de modelo empilha os dois na memória e o navegador acaba
+    // matando o worker: depois de tentar o turbo, até o small passava a falhar.
+    if (asr) { try { await asr.dispose(); } catch {} asr = null; asrKey = ''; }
+    if (c.tagarela) {
+      asr = await loadTagarela(c);
+      asrKey = key;
+      return;
+    }
+    // Encoder fp32 como regra. Testado numa RTX 3060 em WebGPU com whisper-base, 30s de
+    // fala: fp32+q4 devolve 85 palavras corretas, enquanto fp16 devolve 1 palavra,
+    // q4 entra em loop, bnb4 devolve lixo, uint8 devolve vazio e int8/q4f16 nem
+    // carregam. Nenhum encoder quantizado serve, por mais que economizasse download.
+    // EXCEÇÃO: o large-v3-turbo em WebGPU usa fp16 nas duas pontas. O encoder fp32
+    // dele tem 2,4 GB e trava na criação da sessão dentro do teto de 4 GB do WASM de
+    // 32 bits (medido aqui em 09/08/2026); o par fp16+fp16 foi demonstrado funcionando
+    // com este mesmo repositório em transformers.js#1590, e derruba o encoder para
+    // 1,27 GB. O teste do fp16 que falhou acima era em outro modelo e com decoder q4.
+    // Decoder: q4 na GPU (o fp32 degradou para 12 palavras no mesmo teste) e int8 na
+    // CPU, porque 'q8' aponta para _quantized.onnx, que falha ao carregar.
+    const turboGPU = /large-v3-turbo/.test(c.model) && c.device === 'webgpu';
+    const enc = turboGPU ? 'fp16' : 'fp32';
+    const dec = c.dec !== 'auto' ? c.dec : turboGPU ? 'fp16' : c.device === 'webgpu' ? 'q4' : 'int8';
+    prog('asr', 'Carregando modelo', null, c.model);
+    const mem = memoria();
+    log(`Carregando ${c.model.split('/')[1]} com encoder ${enc} e decoder ${dec} em ${c.device}.` + (mem ? ` Memória: ${mem}.` : ''));
+    if (c.tamMB) log(`Se for o primeiro uso deste modelo, o download é de cerca de ${c.tamMB} MB. ` +
+      'Arquivos de dados externos não reportam progresso, então a barra pode ficar em 100% enquanto o download continua.');
+    const { pipeline } = await lib();
+    asr = await pipeline('automatic-speech-recognition', c.model, {
+      device: c.device,
+      dtype: { encoder_model: enc, decoder_model_merged: dec },
+      progress_callback: mkProgress('asr'),
+    });
+    if (c.device === 'webgpu') {                     // como no demo oficial do transformers.js:
+      prog('asr', 'Compilando shaders', null);       // uma passada boba compila tudo antes do trabalho real
+      await asr(new Float32Array(SR), { language: 'en' });
+    }
+    asrKey = key;
+  }
+
+  // ---- ASR local ---------------------------------------------------------------
+  // O pipeline aplica o stride dos dois lados: avanço real da janela = 30 − 2×5 = 20s.
+  const CHUNK_S = 30, STRIDE_S = 5, STEP_S = CHUNK_S - 2 * STRIDE_S;
+
+  async function localTranscribe(audio, c) {
+    if (c.tagarela) {
+      prog('asr', 'Transcrevendo com TAGARELA', null);
+      const result = await asr.transcribe(audio);
+      return { text: result.text, words: result.words.map(w => ({
+        text: ' ' + w.text, timestamp: [w.start_time, w.end_time],
+      })) };
+    }
+    const duration = audio.length / SR, ts = performance.now();
+    // on_finalize é o piso confiável por janela. Com return_timestamps:'word' o modelo
+    // não emite tokens de timestamp, então on_chunk_start nunca dispara; o contador de
+    // tokens dá movimento dentro da janela, limitado ao teto dela.
+    let chunks = 0, floorT = 0, curT = 0, tokens = 0, text = '';
+    const bump = t => {
+      curT = Math.max(curT, Math.min(t, duration));
+      const el = (performance.now() - ts) / 1000;
+      const eta = curT > 3 && el > 3 ? ` · faltam ~${fmtDur((duration - curT) * el / curT)}` : '';
+      prog('asr', 'Transcrevendo', curT / duration * 100, `${fmt(curT)} / ${fmt(duration)} · ${(tokens / el).toFixed(1)} tok/s${eta}`);
+    };
+    const { WhisperTextStreamer } = await lib();
+    const streamer = new WhisperTextStreamer(asr.tokenizer, {
+      time_precision: (asr.processor.feature_extractor.config.chunk_length ?? 30) /
+                      (asr.model.config.max_source_positions ?? 1500),
+      token_callback_function: () => { tokens++; bump(Math.min(curT + 0.2, floorT + CHUNK_S * 0.95)); },
+      // A prévia mostra só a janela corrente. O streamer emite os tokens de TODAS as
+      // janelas, inclusive os 5s de sobreposição de cada lado que a fusão descarta
+      // depois; acumular isso fazia a prévia repetir as bordas (medido: 963 palavras
+      // na prévia contra 625 no texto final). O resultado real vem de out.text.
+      callback_function: s => { text += s; live(text.slice(-400)); },
+      on_finalize: () => { chunks++; floorT = STEP_S * chunks; bump(floorT); text = ''; },
+    });
+    const out = await asr(audio, {
+      return_timestamps: 'word', chunk_length_s: CHUNK_S, stride_length_s: STRIDE_S, streamer,
+      ...(c.lang ? { language: c.lang, task: 'transcribe' } : {}),
+    });
+    return { words: out.chunks ?? [], text: out.text };
+  }
+
+  // ---- APIs de transcrição ----------------------------------------------------
+  class ApiError extends Error {
+    constructor(status, body) { super(`HTTP ${status}: ${String(body).slice(0, 400)}`); this.status = status; }
+  }
+  function pcmToWav(f32) {
+    const n = f32.length, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt ');
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, SR, true); v.setUint32(28, SR * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    w(36, 'data'); v.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) { const s = Math.max(-1, Math.min(1, f32[i])); v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true); }
+    return new Blob([buf], { type: 'audio/wav' });
+  }
+
+  async function enviarAudio(url, key, body, tipo, prefixo, signal) {
+    const resposta = await fetch(url, {
+      method: 'POST', signal, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+      headers: { Authorization: prefixo + ' ' + key, 'Content-Type': tipo }, body
+    });
+    if (!resposta.ok) throw new ApiError(resposta.status,
+      resposta.status === 402 ? 'Saldo insuficiente.' : 'O provedor recusou a transcrição.');
+    const json = await resposta.json();
+    if (json.error) throw new Error('O provedor não conseguiu transcrever o áudio.');
+    return json;
+  }
+
+  async function greenPT(audio, c) {
+    const url = new URL('https://api.greenpt.ai/v1/listen');
+    url.search = new URLSearchParams({ model: c.model, language: c.lang || 'multi', punctuate: 'true' });
+    if (c.diar) url.searchParams.set('diarize_model', 'v2');
+    prog('asr', 'Transcrevendo com GreenPT', 5);
+    // Só as amostras de áudio, sem nome, vídeo ou metadados do arquivo original.
+    const j = await enviarAudio(url, c.key, pcmToWav(audio), 'audio/wav', 'Token');
+    const alt = j.results?.channels?.[0]?.alternatives?.[0];
+    if (typeof alt?.transcript !== 'string') throw new Error('Resposta inesperada do GreenPT.');
+    // Alguns resultados trazem pontuação apenas na transcrição completa.
+    const tokens = alt.transcript.trim().split(/\s+/);
+    const alinhado = tokens.length === alt.words?.length;
+    const words = (alt.words ?? []).map((w, i) => ({
+      text: ' ' + (w.punctuated_word || (alinhado && tokens[i]) || w.word || '').trim(),
+      timestamp: [w.start, w.end],
+      speaker: c.diar && Number.isInteger(w.speaker) ? 'SPEAKER_' + (w.speaker + 1) : null
+    }));
+    const turns = words.length ? buildTurns(words, null) : [];
+    if (!turns.length && alt.transcript.trim())
+      turns.push({ start: 0, end: audio.length / SR, speaker: null, text: alt.transcript });
+    return { turns, text: alt.transcript };
+  }
+
+  // Trechos curtos evitam o limite de tempo do provedor. Prefira pausas perto do corte.
+  function fimTrecho(audio, inicio) {
+    const teto = inicio + 180 * SR;
+    if (teto >= audio.length) return audio.length;
+    let menor = Infinity, fim = teto;
+    for (let i = teto - 5 * SR; i < teto; i += 1600) {
+      let energia = 0;
+      for (let k = i; k < i + 1600; k++) energia += audio[k] ** 2;
+      if (energia < menor) { menor = energia; fim = i + 800; }
+    }
+    return fim;
+  }
+
+  async function openRouter(audio, c, signal) {
+    const turns = [], textos = [];
+    for (let i = 0; i < audio.length;) {
+      signal.throwIfAborted();
+      const fim = fimTrecho(audio, i), offset = i / SR;
+      prog('asr', 'OpenRouter · trecho ' + (textos.length + 1), 100 * i / audio.length);
+      const wav = pcmToWav(audio.subarray(i, fim));
+      const bytes = new Uint8Array(await wav.arrayBuffer());
+      let bin = '';
+      for (let k = 0; k < bytes.length; k += 16384)
+        bin += String.fromCharCode(...bytes.subarray(k, k + 16384));
+      const body = JSON.stringify({
+        model: c.model, input_audio: { data: btoa(bin), format: 'wav' },
+        ...(c.lang ? { language: c.lang } : {}),
+        response_format: 'verbose_json', timestamp_granularities: ['word']
+      });
+      const j = await enviarAudio('https://openrouter.ai/api/v1/audio/transcriptions',
+        c.key, body, 'application/json', 'Bearer', signal);
+      if (typeof j.text !== 'string') throw new Error('Resposta inesperada do OpenRouter.');
+      textos.push(j.text.trim());
+      const trechos = j.words?.length ? j.words : j.segments;
+      if (trechos?.length) {
+        for (const t of trechos) turns.push({
+          text: ' ' + (t.word ?? t.text ?? '').trim(),
+          timestamp: [offset + (t.start ?? 0), offset + (t.end ?? t.start ?? 0)]
+        });
+      } else if (j.text.trim()) {
+        log('Trecho sem marcação por palavra. Tempos e falantes aproximados.', 'warn');
+        turns.push({ text: ' ' + j.text.trim(), timestamp: [offset, fim / SR] });
+      }
+      i = fim;
+    }
+    return { text: textos.join(' ').trim(), words: turns };
+  }
+
+  // ---- loop de repetição do Whisper --------------------------------------------
+  // Mede a maior repetição CONSECUTIVA de um n-grama. Frequência global não serve:
+  // num trecho real de 10 min, "que a gente tem" aparece 3 vezes espalhadas (fala
+  // normal) enquanto o loop de verdade deu "os eua" 108 vezes seguidas.
+  const norm = s => String(s ?? '').toLowerCase().replace(/[.,!?;:…]/g, '').trim();
+  function loopScore(t) {
+    const w = norm(t).split(/\s+/).filter(Boolean);
+    if (w.length < 40) return null;
+    let r = 0, expr = '';
+    for (let n = 1; n <= 6; n++)
+      for (let i = 0; i + n <= w.length; i++) {
+        const g = w.slice(i, i + n).join(' ');
+        let k = 1;
+        while (w.slice(i + k * n, i + (k + 1) * n).join(' ') === g) k++;
+        if (k > r) { r = k; expr = g; }
+      }
+    return { r, expr };
+  }
+  const LOOP_MIN = 8;                                // 8 repetições seguidas não é fala
+
+  // Remove a repetição degenerada das palavras antes de montar os turnos, guardando
+  // duas ocorrências. Acontece sobretudo na última janela, que vai quase toda
+  // preenchida com silêncio e faz o Whisper alucinar.
+  function dropLoops(words) {
+    const out = [], MAX = 2;
+    for (let i = 0; i < words.length; ) {
+      let achou = false;
+      // n crescente: a unidade mais curta primeiro, senão "é é é é…" casaria como
+      // n-grama de 6 e sobrariam 12 cópias em vez de 2.
+      for (let n = 1; n <= 6 && !achou; n++) {
+        if (i + n * 2 > words.length) continue;
+        const g = words.slice(i, i + n).map(w => norm(w.text)).join(' ');
+        if (!g) continue;
+        let k = 1;
+        while (words.slice(i + k * n, i + (k + 1) * n).map(w => norm(w.text)).join(' ') === g) k++;
+        if (k >= 4) { out.push(...words.slice(i, i + n * MAX)); i += n * k; achou = true; }
+      }
+      if (!achou) out.push(words[i++]);
+    }
+    return out;
+  }
+
+  return { loadASR, localTranscribe, greenPT, openRouter, ApiError, loopScore, LOOP_MIN, dropLoops };
+};

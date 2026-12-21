@@ -14,18 +14,9 @@ const log = (m, cls='') => {                       // append de nó: #log é liv
 const SR = 16000;
 const fmt = t => { const ds = Math.round(t * 10);
   return `${String(Math.floor(ds / 600)).padStart(2, '0')}:${((ds % 600) / 10).toFixed(1).padStart(4, '0')}`; };
-const tStamp = (t, sep) => { t = Math.max(0, t); const p = (n, l=2) => String(n).padStart(l, '0');
-  return `${p(Math.floor(t/3600))}:${p(Math.floor(t/60)%60)}:${p(Math.floor(t)%60)}${sep}${p(Math.floor(t*1000)%1000,3)}`; };
 const MB = n => (n / 1048576).toFixed(0) + 'MB';
 const fmtDur = s => s >= 5400 ? `${(s / 3600).toFixed(1)}h` : s >= 90 ? `${Math.round(s / 60)}min` : `${Math.ceil(s)}s`;
 const SPK_COLORS = [0,1,2,3,4,5].map(i => `var(--spk${i})`);
-
-function dl(name, data, type) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([data], { type }));
-  a.download = name; a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-}
 
 // Dois canais de progresso, porque transcrição e diarização rodam ao mesmo tempo e
 // disputariam uma barra só.
@@ -367,29 +358,31 @@ function tentarWorker(tipo, ms = 8000) {
   });
 }
 
-// Um script clássico pode ser carregado de um arquivo vizinho em file://.
-// O canal local entrega as mensagens sem transferir o buffer de áudio.
-function usarPagina() {
+// Scripts clássicos podem ser carregados de arquivos vizinhos em file://.
+function carregarScript(arquivo) {
   return new Promise((resolve, reject) => {
-    self.__canal = {
-      enviar: msg => aoReceber({ data: msg }),
-      receber: cb => { enviarAoCompute = cb; },
-    };
     const s = document.createElement('script');
-    s.src = COMPUTE_URL;
-    const fim = () => {
-      delete self.__canal;
-      if (!enviarAoCompute) {
-        reject(new Error('Não foi possível carregar assets/compute.js. Mantenha a pasta assets ao lado do index.html.'));
-        return;
-      }
-      modo = 'página';
-      resolve();
-    };
-    s.onload = fim;
-    s.onerror = fim;
+    s.src = new URL(arquivo, COMPUTE_URL).href;
+    s.onload = resolve;
+    s.onerror = () => reject(new Error('Não foi possível carregar assets/' + arquivo
+      + '. Mantenha a pasta assets ao lado do index.html.'));
     document.head.appendChild(s);
   });
+}
+
+async function usarPagina() {
+  await Promise.all(['transcription.js', 'diarization.js'].map(carregarScript));
+  self.__canal = {
+    enviar: msg => aoReceber({ data: msg }),
+    receber: cb => { enviarAoCompute = cb; },
+  };
+  try {
+    await carregarScript('compute.js');
+    if (!enviarAoCompute) throw new Error('Não foi possível iniciar o processamento de áudio.');
+    modo = 'página';
+  } finally {
+    delete self.__canal;
+  }
 }
 
 async function iniciarCompute() {
@@ -495,7 +488,7 @@ async function decode(blob, name) {
   // a partir do blob original, que é pequeno.
   const pcm = new Float32Array(buf.getChannelData(0));
   audioDur = pcm.length / SR; audioName = name; sourceBlob = blob;
-  enviarAoCompute({ t: 'audio', pcm, blob, name }, [pcm.buffer]);
+  enviarAoCompute({ t: 'audio', pcm }, [pcm.buffer]);
   $('to4').disabled = false;
   $('fileinfo').innerHTML = `<b>${esc(name)}</b> · ${fmtDur(audioDur)} de áudio · ${MB(blob.size)}`;
   renderHist();                                    // já mostra execuções anteriores deste arquivo
@@ -721,277 +714,14 @@ $('turns').onclick = e => {
   if (v != null && v.trim()) { names[orig] = v.trim(); render(); }
 };
 
-const baseName = () => (audioName || 'transcricao').replace(/\.[^.]+$/, '');
-const cabecalho = () => {
-  const c = cfg();
-  return `# ${audioName} · ${fmtDur(audioDur)} de áudio\n` +
-    `# ${nomeCurto(c)} · levou ${fmtDur(lastSecs)} (${(audioDur / lastSecs).toFixed(1)}x tempo real) · ` +
-    `cobertura ${(lastCobertura * 100).toFixed(0)}%\n\n`;
-};
-const includeExportTime = () => $('export-time').checked;
-const turnLine = (text, speaker, start, includeTime) =>
-  (includeTime ? '[' + fmt(start) + '] ' : '') + (speaker ? speaker + ': ' : '') + text;
-const transcriptOut = () => lastTurns.map(t =>
-  turnLine(t.text.trim(), t.speaker != null ? disp(t.speaker) : null, t.start, includeExportTime())).join('\n');
-const txtOut = () => cabecalho() + transcriptOut();
-function toSub(sep, vtt) {
-  const cues = lastTurns.map((t, i) =>
-    `${vtt ? '' : (i + 1) + '\n'}${tStamp(t.start, sep)} --> ${tStamp(Math.max(t.end, t.start + 0.5), sep)}\n` +
-    `${t.speaker != null ? disp(t.speaker) + ': ' : ''}${t.text.trim()}`);
-  return (vtt ? 'WEBVTT\n\n' : '') + cues.join('\n\n') + '\n';
-}
-function flashBtn(b, t) {                          // reentrante: guarda o rótulo uma vez e cancela o timer pendente
-  b.dataset.label ??= b.textContent;
-  clearTimeout(+b.dataset.tid || 0);
-  b.textContent = t;
-  b.dataset.tid = setTimeout(() => { b.textContent = b.dataset.label; }, 1500);
-}
-$('copy').onclick = () => navigator.clipboard.writeText(transcriptOut())
-  .then(() => flashBtn($('copy'), 'Copiado!'), () => flashBtn($('copy'), 'Falhou'));
-$('txt').onclick = () => dl(baseName() + '.txt', txtOut(), 'text/plain');
-$('srt').onclick = () => dl(baseName() + '.srt', toSub(',', false), 'text/plain');
-$('vtt').onclick = () => dl(baseName() + '.vtt', toSub('.', true), 'text/vtt');
-$('json').onclick = () => dl(baseName() + '.json', JSON.stringify({
-  ...result,
-  execucao: {
-    levou_s: +lastSecs.toFixed(1), vezes_tempo_real: +(audioDur / lastSecs).toFixed(2),
-    cobertura: +lastCobertura.toFixed(3), modo, quando: new Date().toISOString(),
-  },
-  speakers: Object.fromEntries([...new Set(lastTurns.map(t => t.speaker).filter(s => s != null))].map(s => [s, disp(s)])),
-  turns: lastTurns.map(t => ({ ...t, name: t.speaker != null ? disp(t.speaker) : null })),
-}, null, 2), 'application/json');
-
-// ---- Exportação REFI-QDA Project 1.0 -----------------------------------------
-const qdpxUtf8 = new TextEncoder();
-const qdpxXml = value => String(value)
-  .replace(/[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu, '\ufffd')
-  .replace(/[&<>"'\r\n\t]/g, c => ({
-    '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&apos;',
-    '\r':'&#13;', '\n':'&#10;', '\t':'&#9;'
-  }[c]));
-
-function qdpxGuid() {
-  // randomUUID exige contexto seguro. getRandomValues também funciona em file://.
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 15) | 64;
-  bytes[8] = (bytes[8] & 63) | 128;
-  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-  return [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join('-');
-}
-
-const qdpxCodeBook = codes => codes.size ? '<CodeBook><Codes>' + [...codes.values()].map(code =>
-  '<Code guid="' + code.guid + '" name="' + qdpxXml(code.name) + '" isCodable="true"/>'
-).join('\n') + '</Codes></CodeBook>\n' : '';
-const qdpxCoding = code => code ? '<Coding guid="' + qdpxGuid()
-  + '"><CodeRef targetGUID="' + code.guid + '"/></Coding>' : '';
-const qdpxProject = (title, codes, sources) => '<?xml version="1.0" encoding="UTF-8"?>\n'
-  + '<Project xmlns="urn:QDA-XML:project:1.0" name="' + qdpxXml(title)
-  + '" origin="D·Gravador" creationDateTime="' + new Date().toISOString() + '">\n'
-  + qdpxCodeBook(codes) + '<Sources>' + sources + '</Sources>\n</Project>\n';
-
-function qdpxEntries(recording, turns, speakerName, includeTime) {
-  const { blob, name, duration } = recording;
-  const extension = name.match(/\.([a-z0-9]{1,10})$/i)?.[1].toLowerCase();
-  const audioExtensions = { 'audio/wav':'wav', 'audio/x-wav':'wav', 'audio/mpeg':'mp3',
-    'audio/mp4':'m4a', 'audio/webm':'webm', 'audio/ogg':'ogg', 'audio/flac':'flac',
-    'audio/aac':'aac', 'video/webm':'webm', 'video/mp4':'mp4', 'video/quicktime':'mov' };
-  const mime = blob.type.split(';')[0];
-  const ext = extension || audioExtensions[mime] || 'bin';
-  const isVideo = mime.startsWith('video/') || (!mime.startsWith('audio/') &&
-    ['mp4','mov','avi','mkv','m4v','mpeg','mpg','ogv','3gp'].includes(ext));
-  const source = isVideo ? 'VideoSource' : 'AudioSource';
-  const selection = isVideo ? 'VideoSelection' : 'AudioSelection';
-  const mediaName = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/[. ]+$/, '') || 'gravacao';
-  const displayMediaName = extension ? mediaName : mediaName + '.' + ext;
-  const mediaFile = qdpxGuid() + '.' + ext;
-  const transcriptFile = qdpxGuid() + '.txt';
-  const projectTitle = name.replace(/\.[^.]+$/, '') || 'Entrevista';
-  const codes = new Map();
-  const syncPoints = [], transcriptSelections = [], mediaSelections = [], lines = [];
-  let position = 0;
-  const limit = Math.round(duration * 1000);
-  const toMs = (value, fallback) => Number.isFinite(value)
-    ? Math.min(limit, Math.max(0, Math.round(value * 1000))) : fallback;
-
-  for (const [index, turn] of turns.entries()) {
-    const begin = toMs(turn.start, 0);
-    const end = Math.max(begin, toMs(turn.end, begin));
-    const text = turn.text.replace(/\r\n?/g, '\n');
-    let code;
-    if (turn.speaker != null) {
-      if (!codes.has(turn.speaker)) codes.set(turn.speaker, {
-        guid: qdpxGuid(), name: speakerName(turn.speaker)
-      });
-      code = codes.get(turn.speaker);
-    }
-    const speaker = code?.name.replace(/\s+/g, ' ');
-    const line = turnLine(text, speaker, begin / 1000, includeTime);
-    const endPosition = position + Array.from(line).length;
-    const from = qdpxGuid(), to = qdpxGuid();
-    const label = qdpxXml('Turno ' + (index + 1) + (speaker ? ' · ' + speaker : ''));
-    syncPoints.push('<SyncPoint guid="' + from + '" position="' + position + '" timeStamp="' + begin + '"/>',
-      '<SyncPoint guid="' + to + '" position="' + endPosition + '" timeStamp="' + end + '"/>');
-    transcriptSelections.push('<TranscriptSelection guid="' + qdpxGuid() + '" name="' + label
-      + '" fromSyncPoint="' + from + '" toSyncPoint="' + to + '">' + qdpxCoding(code) + '</TranscriptSelection>');
-    mediaSelections.push('<' + selection + ' guid="' + qdpxGuid() + '" name="' + label
-      + '" begin="' + begin + '" end="' + end + '">' + qdpxCoding(code) + '</' + selection + '>');
-    lines.push(line);
-    position = endPosition + 1; // LF que separa os turnos no arquivo UTF-8.
-  }
-
-  const mediaSource = '<' + source + ' guid="' + qdpxGuid() + '" name="' + qdpxXml(displayMediaName)
-    + '" path="internal://' + mediaFile + '">\n'
-    + '<Transcript guid="' + qdpxGuid() + '" name="' + qdpxXml(projectTitle + ' (transcrição).txt')
-    + '" plainTextPath="internal://' + transcriptFile + '">\n'
-    + syncPoints.join('\n') + '\n' + transcriptSelections.join('\n') + '\n</Transcript>\n'
-    + mediaSelections.join('\n') + '\n</' + source + '>';
-  return [
-    { name: 'project.qde', data: new Blob([qdpxProject(projectTitle, codes, mediaSource)]) },
-    { name: 'Sources/' + transcriptFile, data: new Blob([lines.join('\n')]) },
-    { name: 'Sources/' + mediaFile, data: blob },
-  ];
-}
-
-// ZIP sem compressão. O Blob mantém a mídia original, e o CRC lê em partes pequenas.
-async function qdpxZip(entries) {
-  const max = 0xfffffffe;
-  const overhead = 22 + entries.reduce((sum, entry) => sum + 76 + 2 * qdpxUtf8.encode(entry.name).length, 0);
-  if (entries.reduce((sum, entry) => sum + entry.data.size, overhead) > max)
-    throw new Error('O projeto ultrapassa o limite de 4 GB desta exportação.');
-
-  const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
-    for (let bit = 0; bit < 8; bit++)
-      value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
-    return value;
-  });
-  const parts = [], directory = [];
-  let offset = 0, directoryLength = 0;
-  const dosDate = 0x21; // 1980-01-01, primeira data representável em ZIP.
-  for (const { name, data } of entries) {
-    let crc = 0xffffffff;
-    const reader = data.stream().getReader();
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        for (const byte of value) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 255];
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    crc = (crc ^ 0xffffffff) >>> 0;
-    const filename = qdpxUtf8.encode(name);
-    const header = new DataView(new ArrayBuffer(30 + filename.length));
-    header.setUint32(0, 0x04034b50, true);
-    header.setUint16(4, 20, true);
-    header.setUint16(6, 0x800, true); // nomes UTF-8
-    header.setUint16(12, dosDate, true);
-    header.setUint32(14, crc, true);
-    header.setUint32(18, data.size, true);
-    header.setUint32(22, data.size, true);
-    header.setUint16(26, filename.length, true);
-    new Uint8Array(header.buffer).set(filename, 30);
-
-    const central = new DataView(new ArrayBuffer(46 + filename.length));
-    central.setUint32(0, 0x02014b50, true);
-    central.setUint16(4, 20, true);
-    new Uint8Array(central.buffer).set(new Uint8Array(header.buffer, 4, 26), 6);
-    central.setUint32(42, offset, true);
-    new Uint8Array(central.buffer).set(filename, 46);
-
-    parts.push(header.buffer, data);
-    directory.push(central.buffer);
-    directoryLength += central.byteLength;
-    offset += header.byteLength + data.size;
-  }
-  const end = new DataView(new ArrayBuffer(22));
-  end.setUint32(0, 0x06054b50, true);
-  end.setUint16(8, entries.length, true);
-  end.setUint16(10, entries.length, true);
-  end.setUint32(12, directoryLength, true);
-  end.setUint32(16, offset, true);
-  return new Blob([...parts, ...directory, end.buffer], { type: 'application/zip' });
-}
-
-$('qdpx').onclick = async () => {
-  const button = $('qdpx'), status = $('qdpx-status');
-  const recording = resultRecording;
-  if (!recording || !lastTurns?.length) return;
-  button.disabled = true;
-  status.textContent = 'Preparando projeto…';
-  try {
-    const entries = qdpxEntries(recording, lastTurns, disp, includeExportTime());
-    const archive = await qdpxZip(entries);
-    const filename = recording.name.replace(/\.[^.]+$/, '') || 'entrevista';
-    dl(filename + '.qdpx', archive, archive.type);
-    status.textContent = 'Projeto QDPX pronto.';
-  } catch (error) {
-    status.textContent = 'Não foi possível exportar o QDPX. ' + error.message;
-  } finally {
-    button.disabled = false;
-  }
-};
-
-
-function qualilabEntries(recording, turns, censor, includeTime) {
-  const codes = new Map();
-  const aliases = new Map();
-  for (const { speaker } of turns) {
-    if (speaker == null || codes.has(speaker)) continue;
-    const alias = 'Participante ' + (codes.size + 1);
-    codes.set(speaker, { guid: qdpxGuid(), name: censor ? alias : disp(speaker) });
-    if (censor && Object.hasOwn(names, speaker)) {
-      const name = names[speaker].normalize('NFC').toLocaleLowerCase('pt-BR');
-      aliases.set(name, aliases.has(name) ? '[nome censurado]' : alias);
-    }
-  }
-  const escapePattern = name => name.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
-  const alternatives = [...aliases.keys()].sort((a, b) => b.length - a.length).map(escapePattern);
-  const pattern = alternatives.length ? new RegExp(
-    '(?<![\\p{L}\\p{M}\\p{N}])(?:' + alternatives.join('|') + ')(?![\\p{L}\\p{M}\\p{N}])', 'giu') : null;
-  const title = censor ? 'Entrevista' : recording.name.replace(/\.[^.]+$/, '') || 'Entrevista';
-  const transcriptFile = qdpxGuid() + '.txt';
-  const lines = [], selections = [];
-  let position = 0;
-  for (const [index, turn] of turns.entries()) {
-    const code = codes.get(turn.speaker);
-    const original = turn.text.replace(/\r\n?/g, '\n').trim().normalize('NFC');
-    const text = pattern ? original.replace(pattern, name =>
-      aliases.get(name.toLocaleLowerCase('pt-BR')) ?? '[nome censurado]') : original;
-    const line = turnLine(text, code?.name, turn.start, includeTime);
-    const end = position + Array.from(line).length;
-    if (code && end > position) selections.push('<PlainTextSelection guid="' + qdpxGuid()
-      + '" name="Turno ' + (index + 1) + '" startPosition="' + position + '" endPosition="' + end + '">'
-      + qdpxCoding(code) + '</PlainTextSelection>');
-    lines.push(line);
-    position = end + 1;
-  }
-  const source = '<TextSource guid="' + qdpxGuid() + '" name="' + qdpxXml(title)
-    + '" plainTextPath="internal://' + transcriptFile + '">\n' + selections.join('\n') + '\n</TextSource>';
-  return { title, entries: [
-    { name: 'project.qde', data: new Blob([qdpxProject(title, codes, source)]) },
-    { name: 'Sources/' + transcriptFile, data: new Blob([lines.join('\n')]) },
-  ] };
-}
-
-$('qualilab').onclick = async () => {
-  const button = $('qualilab'), status = $('qdpx-status');
-  if (!resultRecording || !lastTurns?.length) return;
-  button.disabled = true;
-  status.textContent = 'Preparando projeto para QualiLab…';
-  try {
-    const { title, entries } = qualilabEntries(resultRecording, lastTurns,
-      $('qualilab-redact').checked, includeExportTime());
-    const archive = await qdpxZip(entries);
-    dl(title + '-QualiLab.qdpx', archive, archive.type);
-    status.textContent = 'Importe o arquivo QDPX no QualiLab.';
-  } catch (error) {
-    status.textContent = 'Não foi possível exportar para QualiLab. ' + error.message;
-  } finally {
-    button.disabled = false;
-  }
-};
-
+self.configurarExportacao({
+  $, fmt, fmtDur,
+  getResult: () => resultRecording && lastTurns ? {
+    recording: resultRecording, turns: lastTurns, result, names, disp,
+    modelLabel: nomeCurto(cfg()), seconds: lastSecs, coverage: lastCobertura, mode: modo,
+    includeTime: $('export-time').checked, censor: $('qualilab-redact').checked,
+  } : null,
+});
 
 // ---- init ---------------------------------------------------------------------
 

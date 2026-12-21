@@ -21,9 +21,11 @@ Aplicativo estático sem build ou framework. O `index.html` carrega a interface 
 
 ## Arquitetura
 
-O processamento fica em `assets/compute.js`. Com HTTP ou HTTPS, `iniciarCompute()` tenta um worker módulo e, em seguida, um worker clássico. Caso ambos falhem, carrega o mesmo arquivo como script clássico na página. Em `file://`, vai direto para o script clássico na página. Assim os arquivos locais são carregados sem depender de módulos locais ou de `fetch()`.
+O coordenador `assets/compute.js` usa as funções de `assets/transcription.js` para reconhecimento de fala e de `assets/diarization.js` para separar falantes e montar turnos. Por HTTP ou HTTPS, o worker importa esses scripts da mesma origem. Se o worker falhar ou o app estiver em `file://`, a interface carrega os mesmos arquivos como scripts clássicos. Assim a abertura direta dispensa módulos locais e `fetch()`.
 
 O objeto `CANAL` usa `postMessage` no worker e entrega direta na página. O processamento sinaliza quando o canal está pronto. A interface aguarda esse sinal antes de enviar o áudio.
+
+O script `assets/export.js` recebe da interface os dados da transcrição concluída. O worker não participa da exportação.
 
 A thread principal só decodifica o áudio (Web Audio não existe em worker), transfere o PCM sem cópia e desenha. Medido com ping-pong de `MessagePort` durante uma execução completa: 11,2 milhões de amostras, pior bloqueio de **20 ms**, nenhum acima de 50 ms.
 
@@ -231,7 +233,7 @@ Na raiz, execute `py scripts/servir.py` ou `node scripts/servir.mjs` para testar
 7. Durante uma execução, arrastar arquivo, Enter no campo de URL e gravar não interferem.
 8. **Regressão de qualidade**: rodar o clipe sintético de 2 min (receita em "Qualidade medida contra gabarito") e conferir contra os números da tabela. O small deve dar ~2% de erro, 16 turnos e nenhum aviso. **Atenção ao número de cobertura que a interface mostra: ele é `Math.min(cobPalavras, cobTempo)`, e no gabarito o esperado é ~94%**, porque as 15 pausas de 0,40s são 5% do clipe por construção. 94% não é regressão: o aviso de tempo só dispara abaixo de 90% e o de palavras abaixo de 95%. O que é regressão é **aviso**, não o número. Qualquer aviso de cobertura ou de tempo fora de ordem ali é regressão.
 
-9. **Costura da segmentação, sem baixar modelo.** `diarize()` é testável no navegador com logits sintéticos e verdade conhecida, em segundos e sem rede: use uma cópia de `assets/compute.js` no ambiente de teste, insira o cenário dentro da função que isola o script e sobrescreva `segProc`, `segModel`, `embProc`, `embModel` e `audio` com falsos (o `segModel` falso devolve `{logits:{dims:[1,F,7],data}}` com `F = floor((n-991)/270)+1`, e o `embProc`/`embModel` falso lê o sinal do recorte para embutir a verdade). Instale `self.__canal` antes, para coletar o `log()`. **Cuidado com ASI**: `return` seguido de nova linha vira `return;` — envolva o corpo em parênteses. Rode uma cena por chamada: `yield_()` usa `setTimeout`, que a aba em segundo plano estrangula. O controle que vale repetir é reduzir `PERMS` a `[[0,1,2]]`, o que desativa o casamento e deve reproduzir a fragmentação e a perda de ~2s na emenda.
+9. **Costura da segmentação, sem baixar modelo.** Em uma cópia de teste de `assets/diarization.js`, injete modelos simulados e passe o PCM sintético a `diarize(audio, nspk)`. O segmentador falso devolve `{logits:{dims:[1,F,7],data}}`, com `F = floor((n-991)/270)+1`. O modelo de embeddings falso lê o recorte para embutir a verdade. Use um callback de log na fábrica. Como controle, reduza `PERMS` a `[[0,1,2]]` e verifique a fragmentação e a perda de aproximadamente 2 s na emenda.
 
 Para medir a diarização fora do navegador, extraia o PCM com `ffmpeg -i entrada -ac 1 -ar 16000 -f f32le pcm.raw` e rode a função `agrupar()` contra ela em Node com o mesmo janelamento.
 
