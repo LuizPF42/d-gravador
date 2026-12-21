@@ -165,7 +165,7 @@ A leitura do pipeline também ajudou a conferir a lógica de agrupamento de voze
 
 O código original do D·Gravador está sob a [licença MIT](LICENSE). Consulte os [avisos de terceiros](THIRD-PARTY-NOTICES.md) para as atribuições e licenças do código adaptado e das dependências.
 
-O D·Gravador é um projeto pessoal de [Luiz Pimenta Filho](https://orcid.org/0000-0002-5165-6232), mantido pelo autor e desenvolvido com ChatGPT via [Codex](https://openai.com/codex/), sob sua direção e revisão. O projeto não representa posição institucional. Cabe a quem usa adotar as cautelas éticas e legais da sua pesquisa.
+O D·Gravador é um projeto pessoal de [Luiz Pimenta Filho](https://orcid.org/0000-0002-5165-6232), no âmbito do [LabDados / FGV Direito SP](https://direitosp.fgv.br/nucleos-de-pesquisa/laboratorio-dados-pesquisa-empirica-direito-labdados). É mantido pelo autor e desenvolvido com ChatGPT via [Codex](https://openai.com/codex/), sob sua direção e revisão. O projeto não representa posição institucional. Cabe a quem usa adotar as cautelas éticas e legais da sua pesquisa.
 
 ## Histórico
 
