@@ -1,6 +1,6 @@
 # Histórico de mudanças
 
-Datas no formato dia/mês/ano. As medições citadas estão detalhadas no `CLAUDE.md`, e a origem do que foi portado de outros projetos está em ["O que aproveitamos do Transcritório?"](README.md#o-que-aproveitamos-do-transcritório) no README.
+Datas no formato dia/mês/ano. As medições citadas estão detalhadas no `CLAUDE.md`. O README reúne a origem das adaptações e os créditos. [Inspiração e agradecimentos](README.md#inspiração-e-agradecimentos)
 
 ## 21/12/2026
 

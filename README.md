@@ -4,6 +4,8 @@
 
 **Transcrição de áudio para pesquisa qualitativa.** O D·Gravador separa as falas por participante e exporta áudio e texto sincronizados. Abra o `index.html` para usar o aplicativo no navegador. Os cinco passos são Modo, Configurações, Arquivos, Estimativa e Confirmação.
 
+O D·Gravador se inspira no **Transcritório**, aplicativo de transcrição local de entrevistas em português brasileiro criado por **Rogério Jerônimo Barbosa (IESP-UERJ/CERES)**. [Transcritório](https://github.com/antrologos/Transcritorio) · [Inspiração e agradecimentos](#inspiração-e-agradecimentos)
+
 O processamento roda num Web Worker quando o navegador permite, e aí a página continua respondendo enquanto trabalha. Onde worker não é permitido, como ao abrir o arquivo direto do disco, o app cai sozinho para execução na própria página, com o mesmo resultado.
 
 ## Onde processar o áudio
@@ -128,13 +130,15 @@ O Whisper às vezes entra em loop e repete a mesma expressão dezenas de vezes, 
 
 O texto que aparece durante o processamento é apenas uma **prévia da janela corrente** e mostra repetição por natureza, porque inclui as sobreposições entre janelas que são descartadas na montagem final. Julgue o resultado pelo texto final, não pela prévia.
 
-## O que aproveitamos do Transcritório?
+## Inspiração e agradecimentos
 
-O [Transcritório](https://github.com/antrologos/Transcritorio) (Rogério Jerônimo Barbosa, IESP-UERJ/CERES, MIT) resolve o mesmo problema deste repositório por outro caminho: é um programa de desktop em Python que se instala na máquina, com WhisperX, pyannote e um estúdio de revisão completo. Este aqui é uma página de navegador de arquivo único. São arquiteturas incompatíveis, e **nenhuma linha de código dele foi copiada para cá.**
+Agradecemos a Rogério Jerônimo Barbosa pelo **Transcritório**. Seu trabalho com transcrição local, separação de falantes e revisão de entrevistas inspirou o D·Gravador e orientou a investigação do Parakeet e da diarização. [Projeto Transcritório](https://github.com/antrologos/Transcritorio)
 
-Mesmo assim ele foi decisivo, de um jeito indireto que vale registrar.
+O README do Transcritório reconhece as equipes de Whisper, WhisperX, faster-whisper e CTranslate2, mlx-whisper, pyannote.audio, NVIDIA Parakeet e onnx-asr, Qwen, GLiNER, PyTorch, PySide6/Qt, FFmpeg e uv. Registramos esses créditos como **agradecimentos do projeto original**. [Licença, autoria e agradecimentos do Transcritório](https://github.com/antrologos/Transcritorio#licença-e-autoria)
 
-**Ele nos levou ao `onnx-asr`.** O Transcritório usa a biblioteca [`onnx-asr`](https://github.com/istupakov/onnx-asr) (Ilya Stupakov, MIT) para rodar o Parakeet. Ao ler o código dele para entender essa parte, descobrimos que o `onnx-asr` também reimplementa o pyannote em matemática de vetores pura, sem PyTorch e sem GPU. **É de lá que veio a costura das janelas de diarização desta versão**, portada quase linha por linha:
+### Referências técnicas da diarização
+
+O Transcritório usa o **onnx-asr**, de Ilya Stupakov, para rodar o Parakeet. Essa biblioteca serviu de referência direta para adaptar a costura das janelas de diarização no navegador. A tabela registra a origem de cada adaptação. [onnx-asr](https://github.com/istupakov/onnx-asr)
 
 | do `onnx-asr` | o que virou aqui |
 |---|---|
@@ -147,21 +151,7 @@ Uma divergência consciente: o `onnx-asr` soma a diferença no eixo do tempo **a
 
 Do [`pyannote-audio`](https://github.com/pyannote/pyannote-audio) (CNRS, MIT) veio direto a regra de tirar a fala sobreposta do cálculo de voz, com o mesmo fallback de usar o trecho inteiro quando não sobra nada limpo.
 
-**Ele nos poupou de reescrever 763 linhas.** Ler a diarização do Transcritório mostrou que ele chama o pipeline real do pyannote; seguir daí até o código-fonte do pyannote mostrou que o agrupamento deste repositório **já implementava a mesma mecânica** (a heurística de `min_cluster_size`, o corte no limiar, a separação entre grupos grandes e pequenos, a reatribuição ao centróide mais próximo). Havia um plano de portar aquilo. Não precisava.
-
-**Ele reclassificou o Parakeet no navegador.** O laço de decodificação do transdutor TDT, que parecia exigir uma arquitetura nova na biblioteca de modelos, são **~30 linhas** no `onnx-asr` mais uma especialização de 2 linhas, e o pré-processamento de áudio já vem como grafo ONNX. Ou seja: é viável. O que barra hoje é outra coisa, o encoder de 2,27 GB em fp32 sem variante quantizada publicada, que estoura a memória do navegador. Não implementado, mas deixou de ser um problema de arquitetura e passou a ser um problema de tamanho de arquivo.
-
-### O que olhamos e decidimos não trazer
-
-- **A métrica de cobertura dele.** É `último timestamp ÷ duração`, que só detecta corte no fim do áudio. As duas checagens deste repositório são mais rigorosas, porque a perda perigosa é o bloco que desaparece no meio e deixa a linha do tempo contínua e plausível.
-- **O fatiamento do Parakeet dele** (janela de 170 s, 5 s de sobreposição, emenda no ponto médio sempre em fronteira de palavra). É um bom algoritmo, mas só faz sentido quando existir Parakeet aqui.
-- **O projeto em pasta no disco e o estúdio de revisão em Qt.** São o produto dele, e dependem de escrita em disco e de janelas nativas. Uma página de navegador não sustenta isso, e tentar imitar daria uma versão pior da mesma coisa.
-
-### O caminho de volta
-
-Na direção contrária há uma lacuna clara: o Transcritório mede velocidade em detalhe e **não mede acurácia em nenhum lugar** do repositório, e o motor Parakeet dele está marcado como experimental justamente à espera dessa comparação. Este repositório tem clipe de gabarito reproduzível e taxa de erro medida por modelo. É a contribuição mais óbvia a oferecer, e é medição, não código.
-
-> Os três projetos citados são MIT, o que torna o porte limpo desde que a origem seja creditada, que é o propósito desta seção. **Este repositório ainda não tem arquivo `LICENSE`**, e isso vale resolver antes de qualquer contribuição em qualquer direção.
+A leitura do pipeline também ajudou a conferir a lógica de agrupamento de vozes. A implementação experimental atual do TAGARELA usa o **parakeet.js** e os pesos ONNX INT8 descritos na seção de modelos locais. [parakeet.js](https://github.com/ysdede/parakeet.js)
 
 ## Histórico
 
