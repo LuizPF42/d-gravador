@@ -65,7 +65,7 @@ self.criarDiarizacao = ({ SR, lib, mkProgress, log, prog, fmt, yield_ }) => {
   const PERMS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
   const EMB_W = 3.0, EMB_STEP = 2.0, MIN_EMB = 0.7;  // janela deslizante de embedding de voz
 
-  async function diarize(audio, nspk) {
+  async function diarize(audio, nspk, signal) {
     const dur = audio.length / SR;
 
     // probabilidade por frame dos 3 locutores locais, no eixo de tempo global
@@ -77,6 +77,7 @@ self.criarDiarizacao = ({ SR, lib, mkProgress, log, prog, fmt, yield_ }) => {
     let ultimoF = -1;
 
     for (let w = 0; w < nJan; w++) {
+      signal?.throwIfAborted();
       const off = w * SEG_STEP;
       const chunk = audio.subarray(off, Math.min(off + SEG_W, audio.length));
       if (chunk.length < SEG_RF + SEG_HOP) break;    // curta demais para render um frame
@@ -204,6 +205,7 @@ self.criarDiarizacao = ({ SR, lib, mkProgress, log, prog, fmt, yield_ }) => {
 
     const embs = [];
     for (let i = 0; i < janelas.length; i++) {
+      signal?.throwIfAborted();
       const j = janelas[i];
       const a = Math.max(0, Math.round((j.mid - j.w / 2) * SR)), z = Math.min(audio.length, Math.round((j.mid + j.w / 2) * SR));
       const out = await embModel(await embProc(audio.subarray(a, z)));
