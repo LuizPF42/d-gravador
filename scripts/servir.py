@@ -1,7 +1,7 @@
 """Servidor estático mínimo para abrir o app. Equivalente ao servir.mjs, sem Node.
 
-    py servir.py            -> http://localhost:8099
-    py servir.py 3000       -> outra porta
+    py scripts/servir.py            -> http://localhost:8099
+    py scripts/servir.py 3000       -> outra porta
 
 Só usa a biblioteca padrão. Existe por dois motivos: o servir.mjs precisa de Node, que
 não está instalado em toda máquina, e o `py -m http.server` NÃO manda os cabeçalhos
@@ -33,7 +33,7 @@ import os
 import sys
 from pathlib import Path
 
-RAIZ = Path(__file__).resolve().parent
+RAIZ = Path(__file__).resolve().parent.parent
 PORTA = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
 
 # No console do Windows o Python já escreve UTF-8, mas ao redirecionar para arquivo ou
@@ -101,7 +101,7 @@ def main():
     except OSError as erro:
         sys.exit(f'Não foi possível escutar na porta {PORTA}. O motivo mais comum é ela já '
                  f'estar em uso: feche o outro servidor ou passe outra porta, por exemplo '
-                 f'"py servir.py {PORTA + 1}".\nErro do sistema: {erro}')
+                 f'"py scripts/servir.py {PORTA + 1}".\nErro do sistema: {erro}')
     print(f'Servindo {RAIZ}')
     print(f'Abra:  http://localhost:{PORTA}')
     print('Multi-thread do WASM ligado (COOP/COEP). Confira com crossOriginIsolated no console.')

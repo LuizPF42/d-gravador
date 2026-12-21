@@ -1,8 +1,8 @@
 // Servidor estático mínimo para abrir o app. Necessário porque em file:// a origem
 // é opaca e o Web Worker que faz o processamento não carrega.
 //
-//   node servir.mjs            → http://localhost:8099
-//   node servir.mjs 3000       → outra porta
+//   node scripts/servir.mjs            → http://localhost:8099
+//   node scripts/servir.mjs 3000       → outra porta
 //
 // Só usa módulos internos do Node. Nada para instalar.
 //
@@ -30,12 +30,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const RAIZ = path.dirname(fileURLToPath(import.meta.url));
+const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORTA = Number(process.argv[2]) || 8099;
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.md': 'text/markdown; charset=utf-8',
+  '.png': 'image/png',
   '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg',
   '.webm': 'audio/webm', '.mp4': 'video/mp4', '.flac': 'audio/flac',
 };

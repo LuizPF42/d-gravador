@@ -1,8 +1,10 @@
 # Histórico de mudanças
 
-Datas no formato dia/mês/ano. As medições citadas estão detalhadas no `CLAUDE.md`. O README reúne a origem das adaptações e os créditos. [Inspiração e agradecimentos](README.md#inspiração-e-agradecimentos)
+Datas no formato dia/mês/ano. As medições citadas estão nas [notas técnicas](NOTAS-TECNICAS.md). O README reúne a origem das adaptações e os créditos. [Inspiração e agradecimentos](../README.md#inspiração-e-agradecimentos)
 
 ## 21/12/2026
+
+- Imagem, servidores locais e documentação separados em `assets/`, `scripts/` e `docs/`. O aplicativo continua na raiz.
 
 - Identidade D·Gravador com monograma na aba do navegador e documentação dos modos e das exportações.
 

@@ -1,7 +1,7 @@
 # D·Gravador
 
 <p align="center">
-  <img src="logo.png" width="150" height="150" alt="Monograma D·">
+  <img src="assets/logo.png" width="150" height="150" alt="Monograma D·">
 </p>
 
 **Transcrição de áudio para pesquisa qualitativa.** O D·Gravador separa as falas por participante e exporta áudio e texto sincronizados. Abra o `index.html` para usar o aplicativo no navegador. Os cinco passos são Modo, Configurações, Arquivos, Estimativa e Confirmação.
@@ -57,10 +57,10 @@ Os tamanhos são grandes porque o encoder dos demais modelos precisa rodar em fp
 Para a versão fluida, sirva a pasta e abra `http://localhost:8099`:
 
 ```bash
-py servir.py
+py scripts/servir.py
 ```
 
-No Windows use `py`: o `python` costuma ser o atalho vazio da Microsoft Store. Se preferir Node, o repositório traz `node servir.mjs`, que faz o mesmo.
+No Windows, use `py`. Em outros sistemas, rode `python3 scripts/servir.py`. Se preferir Node.js, rode `node scripts/servir.mjs`. Execute o comando na pasta do projeto.
 
 **Servir vale bem mais que fluidez, e por um motivo que não é óbvio.** O `servir.py` manda dois cabeçalhos (`Cross-Origin-Opener-Policy` e `Cross-Origin-Embedder-Policy`) que autorizam o navegador a usar **vários núcleos do processador**. Sem eles, o runtime que executa os modelos roda em um núcleo só. Medido num i5-1240P: a separação de falantes fica **cerca de 3× mais rápida** com os cabeçalhos, porque a parte mais caro dela (calcular a impressão digital de cada voz, 90% do tempo) é justamente a que estava presa num núcleo.
 
@@ -161,7 +161,17 @@ O código original do D·Gravador está sob a [licença MIT](LICENSE). Consulte 
 
 ## Histórico
 
-As mudanças, com as medições que as justificam, estão no [`CHANGELOG.md`](CHANGELOG.md). As notas técnicas de decisão, incluindo o que foi testado e descartado, estão no [`CLAUDE.md`](CLAUDE.md).
+As mudanças estão no [histórico](docs/CHANGELOG.md). A arquitetura, as medições e os testes estão nas [notas técnicas](docs/NOTAS-TECNICAS.md).
+
+## Estrutura do repositório
+
+| Caminho | Conteúdo |
+|---|---|
+| [`index.html`](index.html) | Aplicativo, com estilos e processamento integrados |
+| [`assets/`](assets/) | Monograma e favicon |
+| [`scripts/`](scripts/) | Servidores locais em Python e Node.js |
+| [`docs/`](docs/) | Histórico e notas técnicas |
+| [`LICENSES/`](LICENSES/) | Textos das licenças de terceiros |
 
 ## Limitações conhecidas
 

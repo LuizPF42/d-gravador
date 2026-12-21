@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>D·Gravador — Transcrição de áudio para pesquisa qualitativa</title>
-<link rel="icon" href="logo.png" type="image/png">
+<link rel="icon" href="assets/logo.png" type="image/png">
 <style>
   :root {
     color-scheme: light;
@@ -119,7 +119,7 @@
 <body>
 <main>
   <header class="app-header">
-    <img class="app-monogram" src="logo.png" width="360" height="360" alt="">
+    <img class="app-monogram" src="assets/logo.png" width="360" height="360" alt="">
     <div>
       <h1>D·Gravador</h1>
       <p class="app-subtitle">Transcrição de áudio para pesquisa qualitativa</p>
@@ -310,7 +310,7 @@
   </section>
   <details id="avisoFile" hidden>
     <summary>O navegador pode ficar lento durante a transcrição</summary>
-    <p>Ao abrir o arquivo diretamente, o processamento pode pausar a interface. Para usar o servidor local, execute <code>py servir.py</code> ou <code>node servir.mjs</code> na pasta do projeto e abra <code>http://localhost:8099</code>.</p>
+    <p>Ao abrir o arquivo diretamente, o processamento pode pausar a interface. Para usar o servidor local, execute <code>py scripts/servir.py</code> ou <code>node scripts/servir.mjs</code> na pasta do projeto e abra <code>http://localhost:8099</code>.</p>
   </details>
 </main>
 
@@ -1428,7 +1428,7 @@ async function lerSpecs() {
   specsLidos = true;
 }
 
-// As regras vêm das medições registradas no CLAUDE.md, não de intuição: small
+// As regras vêm das medições registradas em docs/NOTAS-TECNICAS.md: small
 // como padrão em GPU porque foi o melhor contra gabarito; o medium nunca é
 // sugerido porque perde blocos de texto; o turbo só aparece como experimento
 // quando a placa declara shader-f16, que o par fp16+fp16 dele exige.
