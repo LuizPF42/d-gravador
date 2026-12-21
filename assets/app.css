@@ -11,6 +11,9 @@ main { max-width:1060px; margin:auto; }
 .app-header { display:flex; align-items:center; gap:clamp(10px,1.3vw,16px); }
 .app-monogram { display:block; flex:none; width:clamp(68px,8vw,84px); height:auto; }
 .app-subtitle { margin:5px 0 0; color:var(--mut); }
+.app-footer { max-width:1060px; margin:36px auto 0; padding-top:12px; border-top:1px solid var(--bd);
+  color:var(--mut); font-size:13px; }
+.app-footer a { color:inherit; text-underline-offset:3px; }
 h1 { font:normal clamp(30px,3.4vw,40px)/1.2 Georgia,serif; letter-spacing:-.025em; margin:0; }
 h2 { font-size:19px; letter-spacing:-.015em; font-weight:600; margin:0 0 18px; }
 .steps { display:flex; margin:22px 0 36px; border-bottom:1px solid #caccc9; gap:clamp(20px,4vw,56px); }
