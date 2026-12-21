@@ -6,6 +6,8 @@
 
 **Transcrição de áudio para pesquisa qualitativa.** O D·Gravador separa as falas por participante e exporta áudio e texto sincronizados. Abra o `index.html` com a pasta `assets/` ao lado. O app roda no navegador sem build. Os cinco passos são Modo, Configurações, Arquivos, Estimativa e Confirmação.
 
+**Antes de usar com dados reais.** O D·Gravador é um projeto pessoal em desenvolvimento, distribuído sob licença MIT, sem garantias e sem auditoria de segurança independente documentada. O app não anonimiza o material. [Onde o áudio é processado](#onde-processar-o-áudio) · [Privacidade](#privacidade)
+
 O D·Gravador se inspira no **Transcritório**, aplicativo de transcrição local de entrevistas em português brasileiro criado por **Rogério Jerônimo Barbosa (IESP-UERJ/CERES)**. [Transcritório](https://github.com/antrologos/Transcritorio) · [Inspiração e agradecimentos](#inspiração-e-agradecimentos)
 
 O processamento roda num Web Worker quando o navegador permite, e aí a página continua respondendo enquanto trabalha. Onde worker não é permitido, como ao abrir o arquivo direto do disco, o app cai sozinho para execução na própria página, com o mesmo resultado.
@@ -124,6 +126,8 @@ Para serviços externos, o tempo aparece após a primeira medição. Os valores 
 
 O aplicativo inicia em Local. As chaves externas ficam em memória e são descartadas ao mudar de modo. O histórico no navegador inclui o nome do arquivo e métricas. Evite nomes que identifiquem participantes.
 
+A censura se aplica à exportação para o QualiLab e substitui apenas os nomes atribuídos aos falantes e suas menções exatas. O QDPX com mídia inclui a gravação original. Revise o conteúdo antes de compartilhar.
+
 Os rótulos de LGPD representam a avaliação desta integração. Consulte o Comitê de Ética antes do uso. A [adequação da UE pela ANPD](https://www.gov.br/anpd/pt-br/assuntos/assuntos-internacionais/transferencia-internacional-de-dados) e a [política do GreenPT](https://www.greenpt.com/privacy-policy) fundamentam a avaliação do GreenPT. Os [termos, seção 4](https://greenpt.com/terms-of-service), exigem acordo escrito prévio para categorias especiais de dados. No OpenRouter, o aplicativo não verifica as condições de cada provedor. Use apenas material público sem dados pessoais.
 
 ## Se a transcrição sair repetitiva
@@ -155,9 +159,11 @@ Do [`pyannote-audio`](https://github.com/pyannote/pyannote-audio) (CNRS, MIT) ve
 
 A leitura do pipeline também ajudou a conferir a lógica de agrupamento de vozes. A implementação experimental atual do TAGARELA usa o **parakeet.js** e os pesos ONNX INT8 descritos na seção de modelos locais. [parakeet.js](https://github.com/ysdede/parakeet.js)
 
-## Licença
+## Autoria, manutenção e licença
 
 O código original do D·Gravador está sob a [licença MIT](LICENSE). Consulte os [avisos de terceiros](THIRD-PARTY-NOTICES.md) para as atribuições e licenças do código adaptado e das dependências.
+
+O D·Gravador é um projeto pessoal de [Luiz Pimenta Filho](https://orcid.org/0000-0002-5165-6232), mantido pelo autor e desenvolvido com ChatGPT via [Codex](https://openai.com/codex/), sob sua direção e revisão. O projeto não representa posição institucional. Cabe a quem usa adotar as cautelas éticas e legais da sua pesquisa.
 
 ## Histórico
 
