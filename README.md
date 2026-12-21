@@ -4,7 +4,7 @@
   <img src="assets/logo.png" width="150" height="150" alt="Monograma D·">
 </p>
 
-**Transcrição de áudio para pesquisa qualitativa.** O D·Gravador separa as falas por participante e exporta áudio e texto sincronizados. Abra o `index.html` para usar o aplicativo no navegador. Os cinco passos são Modo, Configurações, Arquivos, Estimativa e Confirmação.
+**Transcrição de áudio para pesquisa qualitativa.** O D·Gravador separa as falas por participante e exporta áudio e texto sincronizados. Abra o `index.html` com a pasta `assets/` ao lado. O app roda no navegador sem build. Os cinco passos são Modo, Configurações, Arquivos, Estimativa e Confirmação.
 
 O D·Gravador se inspira no **Transcritório**, aplicativo de transcrição local de entrevistas em português brasileiro criado por **Rogério Jerônimo Barbosa (IESP-UERJ/CERES)**. [Transcritório](https://github.com/antrologos/Transcritorio) · [Inspiração e agradecimentos](#inspiração-e-agradecimentos)
 
@@ -52,7 +52,7 @@ Os tamanhos são grandes porque o encoder dos demais modelos precisa rodar em fp
 
 ## Como usar
 
-**Funciona clicando duas vezes no `index.html`.** Em `file://` o navegador dá à página uma origem opaca e não deixa criar Web Worker, então o app detecta isso sozinho e roda o processamento na própria thread da interface. O resultado é o mesmo; o custo é que a página trava por instantes durante a execução.
+**Funciona clicando duas vezes no `index.html`.** Com `file://`, o app carrega os scripts e o CSS da pasta `assets/` e executa o processamento na própria página. A interface pode pausar durante a execução. Com um servidor local, o processamento pode usar um Web Worker.
 
 Para a versão fluida, sirva a pasta e abra `http://localhost:8099`:
 
@@ -167,8 +167,11 @@ As mudanças estão no [histórico](docs/CHANGELOG.md). A arquitetura, as mediç
 
 | Caminho | Conteúdo |
 |---|---|
-| [`index.html`](index.html) | Aplicativo, com estilos e processamento integrados |
-| [`assets/`](assets/) | Monograma e favicon |
+| [`index.html`](index.html) | Tela e ponto de entrada do aplicativo |
+| [`assets/app.css`](assets/app.css) | Estilos da interface |
+| [`assets/app.js`](assets/app.js) | Interface, entrada de áudio e exportações |
+| [`assets/compute.js`](assets/compute.js) | Transcrição e diarização no worker ou na página |
+| [`assets/logo.png`](assets/logo.png) | Monograma e favicon |
 | [`scripts/`](scripts/) | Servidores locais em Python e Node.js |
 | [`docs/`](docs/) | Histórico e notas técnicas |
 | [`LICENSES/`](LICENSES/) | Textos das licenças de terceiros |

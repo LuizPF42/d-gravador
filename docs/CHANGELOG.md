@@ -4,6 +4,8 @@ Datas no formato dia/mês/ano. As medições citadas estão nas [notas técnicas
 
 ## 21/12/2026
 
+- CSS, interface e processamento em arquivos separados, com abertura direta por `file://` e worker quando servido.
+
 - Imagem, servidores locais e documentação separados em `assets/`, `scripts/` e `docs/`. O aplicativo continua na raiz.
 
 - Identidade D·Gravador com monograma na aba do navegador e documentação dos modos e das exportações.

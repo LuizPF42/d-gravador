@@ -17,13 +17,13 @@ Aberto, em ordem de valor:
 
 Áudios de teste da pessoa: duas reuniões reais de ~38 min, duas vozes cada, gravadas no Zoom e guardadas fora do repositório. Mais o clipe sintético de 2 min com gabarito, cuja receita está em "Qualidade medida contra gabarito".
 
-Aplicação de **arquivo único** (`index.html`): HTML + CSS + dois scripts inline, um deles carregado como Web Worker por Blob. Sem build, sem bundler, sem framework, sem dependência local. A única dependência é `@huggingface/transformers@3.8.1` pinada via CDN (jsdelivr). Manter assim, porque "abrir e funciona" é requisito, não acidente. **Não subir para a 4.x sem verificar**: a 4.2.0 tem regressão de timestamp no Whisper reportada (transformers.js#1684), e timestamp por palavra é a espinha do app.
+Aplicativo estático sem build ou framework. O `index.html` carrega a interface e os estilos de `assets/app.js` e `assets/app.css`. As bibliotecas externas são importadas sob demanda por URL absoluta. O Whisper usa `@huggingface/transformers@3.8.1`. Antes de mudar para 4.x, valide os timestamps por palavra por causa da regressão registrada em transformers.js#1684.
 
 ## Arquitetura
 
-> **`file://` é requisito, e o worker não funciona lá.** A origem é opaca e o worker por Blob morre com `ErrorEvent` vazio, indistinguível de morte por falta de memória — isso custou um dia de diagnóstico apontando para o lado errado. Por isso `iniciarCompute()` **testa** em vez de assumir: tenta worker módulo, depois worker clássico, e por fim injeta o mesmo código como `<script type="module">` na própria página. O código é o mesmo texto nos três modos, o que exige duas coisas: **import dinâmico** da biblioteca (estático não funcionaria em worker clássico) e o objeto `CANAL`, que abstrai `postMessage` para a cola poder entregar mensagens direto quando roda na página.
+O processamento fica em `assets/compute.js`. Com HTTP ou HTTPS, `iniciarCompute()` tenta um worker módulo e, em seguida, um worker clássico. Caso ambos falhem, carrega o mesmo arquivo como script clássico na página. Em `file://`, vai direto para o script clássico na página. Assim os arquivos locais são carregados sem depender de módulos locais ou de `fetch()`.
 
-**Duas threads.** O `index.html` tem dois scripts: um `<script id="wsrc" type="text/plain">` com todo o trabalho pesado, e um `<script type="module">` só com interface. O primeiro vira um Worker por Blob (`URL.createObjectURL`), o que preserva a propriedade de arquivo único — o worker importa a biblioteca do CDN por URL absoluta, o que funciona mesmo com o script vindo de `blob:`.
+O objeto `CANAL` usa `postMessage` no worker e entrega direta na página. O processamento sinaliza quando o canal está pronto. A interface aguarda esse sinal antes de enviar o áudio.
 
 A thread principal só decodifica o áudio (Web Audio não existe em worker), transfere o PCM sem cópia e desenha. Medido com ping-pong de `MessagePort` durante uma execução completa: 11,2 milhões de amostras, pior bloqueio de **20 ms**, nenhum acima de 50 ms.
 
@@ -166,7 +166,7 @@ cronometrar (ver a armadilha abaixo):
   o que aparece como página que às vezes carrega e às vezes não. No POSIX a flag serve para não esbarrar no
   TIME_WAIT ao reiniciar, que é útil, então o desligamento é só no Windows.
 - O COEP `require-corp` exige que todo recurso de outra origem seja limpo de CORS. Verificado: jsdelivr
-  (biblioteca) e huggingface.co (modelos) passam, o worker por Blob herda a política e o app carrega igual, sem
+  (biblioteca) e huggingface.co (modelos) passam, o worker da mesma origem recebe a política e o app carrega, sem
   erro no console. **Não ajuda em `file://`**, onde não há cabeçalho: lá o WASM segue em um thread só, e isso é
   mais um item no custo de escolher `file://` por conveniência de autorização.
 
@@ -231,7 +231,7 @@ Na raiz, execute `py scripts/servir.py` ou `node scripts/servir.mjs` para testar
 7. Durante uma execução, arrastar arquivo, Enter no campo de URL e gravar não interferem.
 8. **Regressão de qualidade**: rodar o clipe sintético de 2 min (receita em "Qualidade medida contra gabarito") e conferir contra os números da tabela. O small deve dar ~2% de erro, 16 turnos e nenhum aviso. **Atenção ao número de cobertura que a interface mostra: ele é `Math.min(cobPalavras, cobTempo)`, e no gabarito o esperado é ~94%**, porque as 15 pausas de 0,40s são 5% do clipe por construção. 94% não é regressão: o aviso de tempo só dispara abaixo de 90% e o de palavras abaixo de 95%. O que é regressão é **aviso**, não o número. Qualquer aviso de cobertura ou de tempo fora de ordem ali é regressão.
 
-9. **Costura da segmentação, sem baixar modelo.** `diarize()` é testável no navegador com logits sintéticos e verdade conhecida, em segundos e sem rede: sirva a página, e no console extraia o texto de `#wsrc`, monte `new Function(wsrc + 'return (<teste>)')` e sobrescreva `segProc`, `segModel`, `embProc`, `embModel` e `audio` com falsos (o `segModel` falso devolve `{logits:{dims:[1,F,7],data}}` com `F = floor((n-991)/270)+1`, e o `embProc`/`embModel` falso lê o sinal do recorte para embutir a verdade). Instale `self.__canal` antes, para coletar o `log()`. **Cuidado com ASI**: `return` seguido de nova linha vira `return;` — envolva o corpo em parênteses. Rode uma cena por chamada: `yield_()` usa `setTimeout`, que a aba em segundo plano estrangula. O controle que vale repetir é reduzir `PERMS` a `[[0,1,2]]`, o que desativa o casamento e deve reproduzir a fragmentação e a perda de ~2s na emenda.
+9. **Costura da segmentação, sem baixar modelo.** `diarize()` é testável no navegador com logits sintéticos e verdade conhecida, em segundos e sem rede: use uma cópia de `assets/compute.js` no ambiente de teste, insira o cenário dentro da função que isola o script e sobrescreva `segProc`, `segModel`, `embProc`, `embModel` e `audio` com falsos (o `segModel` falso devolve `{logits:{dims:[1,F,7],data}}` com `F = floor((n-991)/270)+1`, e o `embProc`/`embModel` falso lê o sinal do recorte para embutir a verdade). Instale `self.__canal` antes, para coletar o `log()`. **Cuidado com ASI**: `return` seguido de nova linha vira `return;` — envolva o corpo em parênteses. Rode uma cena por chamada: `yield_()` usa `setTimeout`, que a aba em segundo plano estrangula. O controle que vale repetir é reduzir `PERMS` a `[[0,1,2]]`, o que desativa o casamento e deve reproduzir a fragmentação e a perda de ~2s na emenda.
 
 Para medir a diarização fora do navegador, extraia o PCM com `ffmpeg -i entrada -ac 1 -ar 16000 -f f32le pcm.raw` e rode a função `agrupar()` contra ela em Node com o mesmo janelamento.
 
