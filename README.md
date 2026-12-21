@@ -6,11 +6,13 @@
 
 **Transcrição de áudio para pesquisa qualitativa.** O D·Gravador separa as falas por participante e exporta áudio e texto sincronizados. Abra o `index.html` com a pasta `assets/` ao lado. O app roda no navegador sem build. Os cinco passos são Modo, Configurações, Arquivos, Estimativa e Confirmação.
 
-**Antes de usar com dados reais.** O D·Gravador é um projeto pessoal em desenvolvimento, distribuído sob licença MIT, sem garantias e sem auditoria de segurança independente documentada. O app não anonimiza o material. [Onde o áudio é processado](#onde-processar-o-áudio) · [Privacidade](#privacidade)
-
 O D·Gravador se inspira no **Transcritório**, aplicativo de transcrição local de entrevistas em português brasileiro criado por **Rogério Jerônimo Barbosa (IESP-UERJ/CERES)**. [Transcritório](https://github.com/antrologos/Transcritorio) · [Inspiração e agradecimentos](#inspiração-e-agradecimentos)
 
 O processamento roda num Web Worker quando o navegador permite, e aí a página continua respondendo enquanto trabalha. Onde worker não é permitido, como ao abrir o arquivo direto do disco, o app cai sozinho para execução na própria página, com o mesmo resultado.
+
+## Antes de usar com dados reais
+
+O D·Gravador é um projeto pessoal em desenvolvimento, distribuído sob licença MIT, sem garantias e sem auditoria de segurança independente documentada. O app não anonimiza o material. [Onde o áudio é processado](#onde-processar-o-áudio) · [Privacidade](#privacidade)
 
 ## Onde processar o áudio
 
