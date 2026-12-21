@@ -2,6 +2,20 @@
 
 Datas no formato dia/mês/ano. As medições citadas estão detalhadas no `CLAUDE.md`, e a origem do que foi portado de outros projetos está em ["O que aproveitamos do Transcritório?"](README.md#o-que-aproveitamos-do-transcritório) no README.
 
+## 21/12/2026
+
+- Identidade D·Gravador com monograma na aba do navegador e documentação dos modos e das exportações.
+
+- Minutagem opcional no texto exportado e exportação textual para QualiLab com substituição dos nomes dos falantes.
+
+- Exportação QDPX com mídia incorporada, transcrição sincronizada e códigos de falante.
+
+- TAGARELA v1 INT8 como opção local experimental para português brasileiro, com a mesma diarização. Whisper Small é o padrão para instalações novas.
+
+- Local como padrão, com GreenPT e OpenRouter no lugar do LabDados.
+- Chaves em memória, aviso de privacidade e autorização por envio.
+- Diarização por palavra no GreenPT e separação local opcional no OpenRouter.
+
 ## 02 e 03/09/2026
 
 A diarização desta rodada é **porte da costura de janelas do pyannote**, feita a partir do [`onnx-asr`](https://github.com/istupakov/onnx-asr) (MIT), biblioteca que encontramos por ela ser o que o [Transcritório](https://github.com/antrologos/Transcritorio) usa para rodar o Parakeet. Detalhes e crédito no README.

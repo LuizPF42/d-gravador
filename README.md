@@ -1,75 +1,34 @@
-# WebGPU Transcribe
+# D·Gravador
 
-Transcrição de áudio com diarização (quem disse o quê) em um único `index.html`. Sem build, sem servidor, sem dependência instalada. A interface é um assistente de 5 passos: Modelo, Configurações, Arquivos, Estimativa, Confirmação.
+<img src="logo.png" width="88" height="88" alt="Monograma D·">
+
+**Transcrição de áudio para pesquisa qualitativa.** O D·Gravador separa as falas por participante e exporta áudio e texto sincronizados. Abra o `index.html` para usar o aplicativo no navegador. Os cinco passos são Modo, Configurações, Arquivos, Estimativa e Confirmação.
 
 O processamento roda num Web Worker quando o navegador permite, e aí a página continua respondendo enquanto trabalha. Onde worker não é permitido, como ao abrir o arquivo direto do disco, o app cai sozinho para execução na própria página, com o mesmo resultado.
 
-## Dois motores
+## Onde processar o áudio
 
-| Motor | Onde roda | Áudio sai da máquina | Custo |
+| Modo | Transcrição | Separação de falantes | Cobrança |
 |---|---|---|---|
-| **Navegador** | Whisper + pyannote via [transformers.js](https://github.com/huggingface/transformers.js) em WebGPU (WASM como reserva) | Não | R$ 0 |
-| **Portal** | WhisperX numa GPU do portal de serviços do LabDados: transcrição e diarização juntas, na mesma passada | Sim | ~R$ 0,03 por minuto |
+| **Local** (padrão) | Whisper Small por padrão ou TAGARELA v1 INT8 experimental para PT-BR. Usa CPU ou WebGPU. | pyannote + WeSpeaker no dispositivo | Grátis |
+| **GreenPT** | Green-S Pro na União Europeia | GreenPT v2 | € 0,23/h com idioma escolhido ou € 0,28/h no modo multilíngue |
+| **OpenRouter** | Whisper Large V3 Turbo via provedor externo. Reserve para material público sem dados pessoais. | pyannote + WeSpeaker no dispositivo, se ativado | [Tarifa do provedor](https://openrouter.ai/openai/whisper-large-v3-turbo) |
 
-A escolha é deliberadamente binária. **Navegador** é para material sensível, porque nada é enviado a lugar nenhum e não há serviço, contrato nem terceiro envolvido. **Portal** é para quando a qualidade precisa ser a melhor possível e o áudio é material que pode ser processado na infraestrutura da instituição.
+Para usar um serviço externo, crie uma chave pessoal no [GreenPT](https://account.greenpt.ai/) ou [OpenRouter](https://openrouter.ai/settings/keys), cole no passo 2 e confirme o destino no passo 5. Não há troca automática de serviço. Desative a diarização no OpenRouter se o computador não comportar o pyannote.
 
-Não há mais motores de API genéricos (OpenAI, Groq, Azure OpenAI, Replicate). Eles existiram durante o desenvolvimento e foram removidos: o objetivo deste repositório passou a ser combinar o processamento local com um único destino interno.
+Os modos externos enviam apenas o canal de áudio decodificado em WAV mono de 16 kHz, sem o nome original nem vídeo. O [GreenPT](https://docs.greenpt.ai/audio-prerecorded) recebe um único pedido para preservar a identidade dos falantes. Uma hora em WAV ocupa cerca de 115 MB. O [OpenRouter](https://openrouter.ai/blog/tutorials/transcription-on-openrouter/) recebe trechos consecutivos de até três minutos. Os tempos são ajustados para o arquivo inteiro. Se houver falha, trechos já processados podem ter sido cobrados.
 
-## Para quem administra o portal
+## Modelos do modo Local
 
-**Esta é a parte que precisa de ação do outro lado.** O app é uma página que roda dentro do navegador, sem servidor intermediário, e por isso depende de três liberações de CORS que hoje bloqueiam a chamada. Sem elas o navegador barra a requisição antes de a chave sequer ser enviada, e o erro que aparece parece falha de rede.
+O **Whisper Small** vem selecionado em instalações novas. Quem já escolheu outro modelo mantém a preferência.
 
-Medido em 10/08/2026 contra a API do portal: o middleware de CORS **está funcionando**, mas a lista de origens só contém o frontend. Uma sondagem com a origem do frontend devolve `200` com `access-control-allow-origin`; com `null` (arquivo local) ou `http://localhost:8099` devolve `400` sem esse cabeçalho.
+O **TAGARELA v1 INT8** é uma opção experimental para português brasileiro. Selecione o modelo no passo **Configurações**. O primeiro uso faz um download de cerca de 673 MB para a transcrição. A escolha de diarização continua disponível e usa o mesmo pipeline local de separação de falantes. Em WebGPU, o encoder usa a GPU onde a operação é suportada e o decoder roda em WASM. Em caso de falha com WebGPU, tente WASM (CPU).
 
-As três liberações:
+O modelo foi ajustado a partir do Parakeet TDT v3. O D·Gravador usa a versão ONNX INT8 de Alef Iury, licenciada em CC BY 4.0, e executa a inferência com parakeet.js 1.4.4. [Créditos e licença do TAGARELA v1 INT8](https://huggingface.co/alefiury/parakeet-tdt-0.6b-v3-ptBR-TAGARELA-onnx) · [parakeet.js](https://github.com/ysdede/parakeet.js)
 
-**1. Na API do portal**, acrescentar estas duas origens à lista permitida:
+O primeiro uso baixa bibliotecas e modelos. O processamento local mantém a gravação no dispositivo. O navegador pode reaproveitar arquivos em cache nas próximas execuções.
 
-```
-null
-http://localhost:8099
-```
-
-São duas porque o app tem dois modos de uso, e vale conceder os dois:
-
-- `null` é o que o navegador envia quando a página é aberta **como arquivo local**, com duplo clique. É o modo que o projeto trata como requisito, porque é o que dispensa qualquer instalação. Em contrapartida é uma origem ampla: ela vale para qualquer arquivo HTML local, em qualquer máquina. Quem tiver a chave de API entra; quem não tiver, não — mas é justo considerar isso antes de conceder.
-- `http://localhost:8099` é o que aparece quando a pasta é **servida** antes de abrir (`py -m http.server 8099`). É origem específica e de aprovação mais tranquila, ao custo de rodar um comando antes de usar.
-
-Se só uma for concedida, tudo bem: o app funciona nos dois modos, e quem usa se adapta ao que estiver liberado.
-
-> **Detalhe que custa tempo:** o portal responde `access-control-allow-credentials: true`. Com isso ligado o FastAPI **se recusa a ecoar `"*"`**, então tentar resolver com `allow_origins=["*"]` continua falhando, sem mensagem que explique. A lista precisa ser explícita.
-
-Não adianta hospedar a página em domínio próprio para evitar isso. O GitHub Pages não publica de repositório privado no plano gratuito e, mesmo quando publica, deixa o site acessível na internet, o que não é o que se quer aqui.
-
-**2. Na conta de armazenamento**, regra de CORS permitindo `PUT`, com as mesmas origens, porque o upload vai direto para o Blob via URL assinada, sem passar pela API.
-
-**3. Na mesma conta**, regra permitindo `GET`, para o app baixar o `result_url`.
-
-Só a primeira está no código do portal; as outras duas são configuração do Azure Storage, em outro lugar do painel. **Se apenas a primeira for feita, a execução cria o pedido e falha no envio do áudio**, com erro que parece de rede — o app tenta explicar isso na mensagem, mas é a armadilha mais provável.
-
-### O que o app espera de volta
-
-O motor consome o fluxo já documentado no `openapi.json` do portal: `POST /api/v1/uploads/sas` → `PUT` no Blob → `POST /api/v1/requests` → polling em `GET /api/v1/requests/{id}` → `GET result_url`. Autenticação por `x-api-key`.
-
-O ponto que importa para a qualidade: **o resultado precisa ser JSON com `segments[]`, cada um com `speaker`, `start`, `end` e `text`.** É desse campo `speaker` que sai a separação de falantes. Se o resultado vier como texto corrido ou SRT, a transcrição aparece, mas num locutor só, e o app avisa no log — essa informação não tem como ser recuperada depois.
-
-### Teste de aceite
-
-Este comando prova que a liberação 1 funcionou, sem precisar abrir o app. Basta aparecer uma linha `access-control-allow-origin` na saída:
-
-```bash
-curl -i -X OPTIONS https://SEU-PORTAL/api/v1/requests -H "Origin: null" -H "Access-Control-Request-Method: POST" -H "Access-Control-Request-Headers: x-api-key,content-type"
-```
-
-Hoje esse mesmo comando devolve `400` e **nenhuma** linha `access-control-allow-origin`, que é exatamente o bloqueio. Trocando `Origin: null` pela origem do frontend do portal ele devolve `200` com o cabeçalho, o que mostra que o middleware está certo e só falta a entrada na lista.
-
-As liberações 2 e 3 não têm teste equivalente por fora, porque dependem de uma URL assinada válida. Elas aparecem na primeira execução real: o pedido é criado e o envio do áudio falha.
-
-## Modelos do motor Navegador
-
-Os modelos são baixados uma vez do HuggingFace e ficam no cache do navegador, então depois disso funciona sem internet.
-
-O app lê o hardware da máquina (placa de vídeo, suporte a fp16, memória, núcleos) e mostra no passo 2 uma sugestão de modelo e backend, aplicada sozinha na primeira visita. A leitura acontece só no navegador e nada é enviado a lugar nenhum.
+O app lê os recursos que o navegador disponibiliza e sugere uma configuração no passo 2. Na primeira visita, escolhe o backend compatível e mantém o Whisper Small. Você pode aplicar a sugestão de modelo manualmente.
 
 | Modelo Whisper | Download em WebGPU | Velocidade medida (RTX 3060) |
 |---|---|---|
@@ -105,11 +64,33 @@ Não use `py -m http.server`: ele serve igual, mas sem os cabeçalhos. Para sabe
 
 Servir também é o que faz o **microfone** funcionar, porque o navegador só libera captura de áudio em `https://` ou `http://localhost`.
 
-Depois é só seguir os passos. Entrada por arquivo, arrastar e soltar, microfone ou URL direta. Saída em turnos por locutor na tela, com exportação em TXT, SRT, VTT e JSON. Clicar no nome do locutor renomeia.
+Depois é só seguir os passos. Entrada por arquivo, arrastar e soltar, microfone ou URL direta. Saída em turnos por locutor na tela, com exportação em TXT, SRT, VTT, JSON e QDPX. Clique no nome de um locutor para renomeá-lo antes de exportar.
+
+## Exportações
+
+| Opção | Conteúdo |
+|---|---|
+| **Copiar** e **TXT** | Transcrição organizada por turno e nome do falante |
+| **SRT** e **VTT** | Legendas com tempos de início e fim |
+| **JSON** | Texto, tempos dos turnos, identificadores e nomes dos falantes, modelo e métricas da execução |
+| **QDPX com mídia** | Gravação original, texto UTF-8, seleção sincronizada por turno e códigos de falante |
+| **Exportar para QualiLab** | QDPX textual com turnos codificados por falante, sem mídia e com censura de nomes opcional |
+
+### QDPX com mídia
+
+Após transcrever, clique em **QDPX** no painel de resultados. O projeto REFI-QDA inclui a mídia de entrada no formato original, a transcrição UTF-8 e os tempos de início e fim de cada turno em milissegundos. Os nomes exibidos aparecem na transcrição e no livro de códigos. Cada turno com falante identificado recebe seu código tanto na seleção de mídia quanto na seleção de texto.
+
+O navegador monta o arquivo localmente e inclui a gravação e a transcrição em um único pacote. O limite deste exportador é de aproximadamente 4 GB por projeto. A importação de seleções e a reprodução da mídia dependem do suporte do programa de destino. [Especificação REFI-QDA](https://www.qdasoftware.org/project-implementation-files)
+
+A opção **Incluir minutagem?** insere o tempo de início de cada turno no texto copiado, no TXT e nas transcrições dos dois tipos de QDPX. Ela vem desmarcada. O QDPX com mídia mantém os tempos de início e fim na estrutura do projeto. SRT e VTT sempre têm minutagem.
+
+### QualiLab
+
+Clique em **Exportar para QualiLab** e importe o arquivo pela opção QDPX do QualiLab. **Censurar nomes dos participantes?** vem marcada. Ela troca os rótulos por “Participante 1”, “Participante 2” etc., substitui menções exatas a nomes atribuídos aos falantes e usa um título genérico, inclusive no nome do arquivo. Revise apelidos, grafias alternativas e outras informações identificáveis antes de compartilhar.
 
 ## Diarização
 
-No motor **Navegador** ela roda localmente, em três etapas:
+Nos modos **Local** e **OpenRouter**, a diarização opcional roda no dispositivo em três etapas.
 
 1. **Detecção de fala** com `pyannote-segmentation-3.0` em janelas de 10 segundos, que é o tamanho em que o modelo foi treinado. As janelas se sobrepõem pela metade e a região comum é fundida pela média, então cada instante tem duas medições em vez de uma.
 2. **Identificação de voz** com `wespeaker-voxceleb-resnet34-LM`.
@@ -121,7 +102,7 @@ Em troca, os momentos de atropelo são ignorados no cálculo da voz, porque um r
 
 **Os rótulos de locutor valem só dentro de cada janela**, então o locutor 1 de uma pode ser o locutor 2 da seguinte. Antes de fundir, o app testa as 6 combinações possíveis e fica com a que casa melhor na sobreposição. Isso não é detalhe: num teste com resposta conhecida, desligar esse casamento fragmentou 2 trechos em 4 e **apagou quase 2 segundos de fala** na emenda entre janelas, porque a média misturou a voz de um com o silêncio do outro e caiu abaixo do limite de detecção.
 
-No motor **Portal** ela não roda aqui: o WhisperX já devolve o locutor junto do texto, e refazer localmente seria trabalho jogado fora.
+No **GreenPT**, o serviço retorna um identificador por palavra. O aplicativo agrupa as palavras em turnos e permite renomear os falantes.
 
 **Informe o número de falantes se você souber.** Numa entrevista você sabe que são 2, e com isso o agrupamento é cortado exatamente nesse ponto em vez de adivinhado por limiar.
 
@@ -133,11 +114,13 @@ Validado em 4 casos com verdade conhecida: 12 acertos em 12 entre automático, K
 
 O app mede a velocidade real de cada configuração a cada execução e guarda no navegador. A partir da segunda vez a estimativa do passo 4 usa a sua velocidade medida em vez de um chute.
 
-Para o Portal a estimativa é grosseira por natureza: ela não tem como prever quanto tempo o pedido fica aguardando aprovação, nem o cold start do serviço, que vai de 2 a 15 minutos quando a GPU está desligada.
+Para serviços externos, o tempo aparece após a primeira medição. Os valores são indicativos e podem mudar.
 
 ## Privacidade
 
-A chave do portal e os dados do pesquisador ficam só no `localStorage` deste navegador e são enviados apenas ao endereço configurado. No motor **Navegador** nada sai da máquina. No motor **Portal** o áudio é enviado e fica sujeito às regras de retenção do serviço, o que merece atenção em material sensível como entrevista de pesquisa com termo de consentimento.
+O aplicativo inicia em Local. As chaves externas ficam em memória e são descartadas ao mudar de modo. O histórico no navegador inclui o nome do arquivo e métricas. Evite nomes que identifiquem participantes.
+
+Os rótulos de LGPD representam a avaliação desta integração. Consulte o Comitê de Ética antes do uso. A [adequação da UE pela ANPD](https://www.gov.br/anpd/pt-br/assuntos/assuntos-internacionais/transferencia-internacional-de-dados) e a [política do GreenPT](https://www.greenpt.com/privacy-policy) fundamentam a avaliação do GreenPT. Os [termos, seção 4](https://greenpt.com/terms-of-service), exigem acordo escrito prévio para categorias especiais de dados. No OpenRouter, o aplicativo não verifica as condições de cada provedor. Use apenas material público sem dados pessoais.
 
 ## Se a transcrição sair repetitiva
 
@@ -187,7 +170,7 @@ As mudanças, com as medições que as justificam, estão no [`CHANGELOG.md`](CH
 ## Limitações conhecidas
 
 - **A costura das janelas de diarização é recente e não foi validada em gravação real.** Ela foi testada com dados fabricados de resposta conhecida e num clipe sintético de 2 minutos, mas não nas reuniões reais de 38 minutos. O sinal a observar é o número de trechos e a atribuição de locutor em trecho de atropelo.
-- **O motor Portal nunca foi executado contra o serviço.** Ele segue o contrato do `openapi.json` do portal, mas nenhuma linha desse caminho foi testada de ponta a ponta, porque a CORS bloqueia antes. O motor Navegador está testado e funcionando.
+- Os serviços externos dependem de saldo, conectividade, limites de tamanho e disponibilidade do provedor. Confirme os termos vigentes antes de enviar áudio.
 - **YouTube não é suportado.** O YouTube não entrega áudio a páginas de navegador. Baixe com `yt-dlp -x "URL"` e carregue o arquivo.
 - A diarização automática se apoia num limiar de distância entre vozes, então um participante que fala muito pouco pode ser absorvido por outro. Sempre que souber o número de falantes, informe.
 - Um caractere multibyte ocasionalmente sai partido no timestamp por palavra (um caso em 4911 palavras). Sem correção limpa conhecida.
