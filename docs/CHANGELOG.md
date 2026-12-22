@@ -12,6 +12,7 @@ Datas no formato dia/mês/ano. As medições citadas estão nas [notas técnicas
 - Armazenamento do navegador cheio ou bloqueado não impede mais o resultado de aparecer.
 - Áudio com mais de um canal é somado pela média. Antes só o primeiro canal era lido, o que apagava uma das vozes em gravador com um microfone por pessoa.
 - No OpenRouter, a pontuação do texto completo volta para os turnos e a cobertura não acusa mais texto perdido quando os tempos vêm por segmento.
+- No GreenPT, o português passou a usar o Green-S. O Green-S Pro não lista o idioma fora do modo multilíngue.
 - Falantes com o mesmo nome viram um código só no QDPX e no QualiLab.
 - A ficha e o TXT mostram o modelo e a duração da execução, e não os da tela.
 - O `servir.mjs` escuta só na própria máquina, não entrega arquivos de pastas vizinhas e não cai com endereço malformado.

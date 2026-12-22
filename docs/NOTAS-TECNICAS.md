@@ -40,7 +40,7 @@ O assistente tem cinco passos. Quando usado, o pyannote roda em paralelo com a t
 
 Três motores
 - `local` — Whisper via transformers.js em WebGPU/WASM, com a diarização rodando ao lado no navegador.
-- `greenpt` envia WAV para /v1/listen. A separação de falantes vem por palavra.
+- `greenpt` envia WAV para /v1/listen. A separação de falantes vem por palavra. O modelo depende do idioma: a [documentação](https://docs.greenpt.ai/audio-prerecorded), lida em 21/12/2026, não lista português no `green-s-pro` com idioma fixo, e sim no `green-s`.
 - `openrouter` envia WAV em base64 para /api/v1/audio/transcriptions. A montagem dos turnos usa os tempos de cada trecho e a diarização local.
 
 ## Diarização (a parte que mais importa)
@@ -195,7 +195,8 @@ Não foi possível testar WebGPU fora do navegador, então não se sabe se `q4` 
 - Os cortes do OpenRouter procuram uma pausa nos últimos cinco segundos de cada bloco de três minutos.
 - A estimativa remota usa o histórico por serviço após a primeira medição.
 - **Falha de uma etapa.** Quem falha aborta a outra por `envio`, com o erro original como motivo. A diarização confere o sinal a cada janela. Se só a diarização falhar, o texto pronto é entregue sem falantes. No OpenRouter, a falha da diarização ainda interrompe os envios que faltam, para não gerar cobrança.
-- **Os pesos do TAGARELA passam por `getModelFile` do parakeet.js, que grava no IndexedDB.** Medido em Chromium com um arquivo de 650 MB e cabeçalho de cache de um ano: o cache HTTP não o guarda, e duas visitas deram dois downloads. Com 20 MB, deram um.
+- **Os pesos do TAGARELA passam por `getModelFile` do parakeet.js, que grava no IndexedDB.** Medido em Chromium com um arquivo de 650 MB e cabeçalho de cache de um ano: o cache HTTP não o guarda, e duas visitas deram dois downloads. Com 20 MB, deram um. Com o modelo real, a segunda abertura baixou 642 MB antes da mudança e 0 MB depois, por servidor e em `file://`. O armazenamento é separado por endereço, então trocar a porta do servidor baixa tudo de novo.
+- **TAGARELA e Small medidos em 21/12/2026** numa entrevista sintética de 63 s, com duas vozes do Piper (`faber` e `cadu`), 10 turnos e 161 palavras, em WASM com 4 núcleos: TAGARELA com 1,2% de erro de palavra e Small com 0,6%, ambos com 10 de 10 turnos e 2 locutores. É voz limpa e não prediz gravação real. Com uma voz por canal, ler só o primeiro canal deixava 60 das 161 palavras e 1 locutor. Com a média, 160 e 2.
 - **Autorização de envio.** `decode()` redesenha a confirmação quando troca o áudio, o que desmarca a caixa. `carga` descarta o carregamento que não é o mais recente.
 - As preferências v2 são filtradas na leitura. Nunca salvar a chave de API.
 - **Concorrência**: flag `running` guarda `decode`, `loadUrl` e o botão de execução; iniciar com gravação em curso é recusado.

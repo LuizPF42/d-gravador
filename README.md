@@ -19,7 +19,7 @@ O D·Gravador é um projeto pessoal em desenvolvimento, distribuído sob licenç
 | Modo | Transcrição | Separação de falantes | Cobrança |
 |---|---|---|---|
 | **Local** (padrão) | Whisper Small por padrão ou TAGARELA v1 INT8 experimental para PT-BR. Usa CPU ou WebGPU. | pyannote + WeSpeaker no dispositivo | Grátis |
-| **GreenPT** | Green-S Pro na União Europeia | GreenPT v2 | € 0,23/h com idioma escolhido ou € 0,28/h no modo multilíngue |
+| **GreenPT** | Green-S em português, espanhol, francês e italiano. Green-S Pro em inglês, alemão e no modo multilíngue. Na União Europeia. | GreenPT v2 | € 0,23/h com idioma escolhido ou € 0,28/h no modo multilíngue |
 | **OpenRouter** | Whisper Large V3 Turbo via provedor externo. Reserve para material público sem dados pessoais. | pyannote + WeSpeaker no dispositivo, se ativado | [Tarifa do provedor](https://openrouter.ai/openai/whisper-large-v3-turbo) |
 
 Para usar um serviço externo, crie uma chave pessoal no [GreenPT](https://account.greenpt.ai/) ou [OpenRouter](https://openrouter.ai/settings/keys), cole no passo 2 e confirme o destino no passo 5. Não há troca automática de serviço. Desative a diarização no OpenRouter se o computador não comportar o pyannote.

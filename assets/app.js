@@ -45,6 +45,11 @@ const REMOTOS = {
   openrouter: { nome: 'OpenRouter', modelo: 'openai/whisper-large-v3-turbo', conta: 'https://openrouter.ai/settings/keys',
     aviso: 'O áudio será enviado em trechos ao OpenRouter e ao provedor selecionado pelo serviço. Use apenas material público sem dados pessoais.' }
 };
+// Com idioma escolhido, a documentação do GreenPT só lista inglês e alemão no Green-S Pro,
+// entre os idiomas daqui. Português, espanhol, francês e italiano são do Green-S, pelo
+// mesmo preço. O modo multilíngue existe só no Pro.
+const modeloRemoto = (engine, lang) => engine === 'greenpt' && lang && !['en', 'de'].includes(lang)
+  ? 'green-s' : REMOTOS[engine]?.modelo;
 const LS = 'webgpu-transcribe.settings.v2';
 
 const TAGARELA = 'alefiury/parakeet-tdt-0.6b-v3-ptBR-TAGARELA-onnx';
@@ -118,7 +123,7 @@ function rateOf(stage, c) {
 function cfg() {                                   // tudo que o worker precisa, num objeto só
   const tagarela = S.engine === 'local' && S.model === TAGARELA;
   const c = {
-    engine: S.engine, model: REMOTOS[S.engine]?.modelo ?? S.model, device: S.device,
+    engine: S.engine, model: modeloRemoto(S.engine, S.lang) ?? S.model, device: S.device,
     tagarela, dec: tagarela ? 'int8' : S.dec, lang: tagarela ? 'pt' : S.lang,
     diar: S.diar, nspk: S.engine === 'greenpt' ? 0 : +S.nspk || 0,
     tamMB: tamMB(S.model, S.device),
