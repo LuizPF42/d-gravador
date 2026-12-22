@@ -642,7 +642,7 @@ function renderResumo() {
     <p class="kv"><b>Arquivo:</b> ${esc(audioName)} (${fmtDur(audioDur)})</p>
     <p class="kv"><b>Motor:</b> ${esc(nomeCurto(c))}</p>
     <p class="kv"><b>Idioma:</b> ${c.tagarela ? 'Português brasileiro' : esc($('lang').selectedOptions[0].textContent)}</p>
-    <p class="kv"><b>Diarização:</b> ${c.diar ? (c.nspk ? `ligada, ${c.nspk} falantes` : 'ligada, número de falantes automático') : 'desligada'}</p>
+    <p class="kv"><b>Diarização:</b> ${c.diar ? (c.nspk === 1 ? 'ligada, <b>1 falante: o áudio inteiro ficará com a mesma pessoa</b>' : c.nspk ? `ligada, ${c.nspk} falantes` : 'ligada, número de falantes automático') : 'desligada'}</p>
     ${c.engine !== 'local' ? `<p class="kv warn">${esc(REMOTOS[c.engine].aviso)}</p>
       <label class="chk"><input type="checkbox" id="consent"> ${c.engine === 'greenpt'
         ? 'Tenho autorização para enviar este áudio ao GreenPT e cumpro os requisitos para dados sensíveis.'

@@ -4,6 +4,8 @@ Datas no formato dia/mês/ano. As medições citadas estão nas [notas técnicas
 
 ## 22/12/2026
 
+- Respostas de uma palavra ("Não.", "Nunca.") passam a ser comparadas com a voz de cada pessoa. Antes, trechos com menos de 0,7 s herdavam o falante vizinho, que costuma ser quem perguntou.
+- A confirmação avisa quando o número de falantes está em 1, porque o áudio inteiro fica com a mesma pessoa.
 - Palavras na troca de turno deixam de ir para o falante vizinho. Fora dos trechos de voz, vale a borda mais próxima, e não o centro. A primeira palavra de uma resposta, quando o serviço a adianta para antes da pausa, volta para quem responde. Vale para todos os modelos.
 
 ## 21/12/2026

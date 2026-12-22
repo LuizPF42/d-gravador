@@ -64,6 +64,7 @@ self.criarDiarizacao = ({ SR, lib, mkProgress, log, prog, fmt, yield_ }) => {
   const SEG_ON = 0.5, SEG_OFF = 0.35;                // histerese: entra em 0.5, sai em limiar-0.15
   const PERMS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
   const EMB_W = 3.0, EMB_STEP = 2.0, MIN_EMB = 0.7;  // janela deslizante de embedding de voz
+  const MIN_CURTO = 0.3, FOLGA_CURTO = 0.1;          // resposta de uma palavra: só compara, não agrupa
 
   async function diarize(audio, nspk, signal) {
     const dur = audio.length / SR;
@@ -203,17 +204,22 @@ self.criarDiarizacao = ({ SR, lib, mkProgress, log, prog, fmt, yield_ }) => {
     });
     if (janelas.length < 2) return segs.map(s => ({ ...s, label: 'SPEAKER_1' }));
 
+    const unitario = v => {
+      let n = 0; for (const x of v) n += x * x; n = Math.sqrt(n) || 1;
+      for (let k = 0; k < v.length; k++) v[k] /= n;
+      return v;
+    };
+    const vozDe = async (ini, fim) => {
+      const a = Math.max(0, Math.round(ini * SR)), z = Math.min(audio.length, Math.round(fim * SR));
+      const out = await embModel(await embProc(audio.subarray(a, z)));
+      const t = out.embeddings ?? out.logits ?? Object.values(out)[0];
+      return unitario(Float32Array.from(t.data));
+    };
     const embs = [];
     for (let i = 0; i < janelas.length; i++) {
       signal?.throwIfAborted();
       const j = janelas[i];
-      const a = Math.max(0, Math.round((j.mid - j.w / 2) * SR)), z = Math.min(audio.length, Math.round((j.mid + j.w / 2) * SR));
-      const out = await embModel(await embProc(audio.subarray(a, z)));
-      const t = out.embeddings ?? out.logits ?? Object.values(out)[0];
-      const v = Float32Array.from(t.data);
-      let n = 0; for (const x of v) n += x * x; n = Math.sqrt(n) || 1;
-      for (let k = 0; k < v.length; k++) v[k] /= n;
-      embs.push(v);
+      embs.push(await vozDe(j.mid - j.w / 2, j.mid + j.w / 2));
       if (i % 8 === 0) { prog('diar', 'Identificando vozes', 35 + i / janelas.length * 60,
         `${i} / ${janelas.length} janelas`); await yield_(); }
     }
@@ -230,8 +236,33 @@ self.criarDiarizacao = ({ SR, lib, mkProgress, log, prog, fmt, yield_ }) => {
       if (ks.length) s.label = `SPEAKER_${+ks.reduce((a, b) => v[a] >= v[b] ? a : b) + 1}`;
     });
 
-    // trechos curtos demais para render uma janela herdam o vizinho mais próximo
+    // Trecho curto não entra no agrupamento, mas tem voz: vai para a pessoa mais parecida.
+    // Herdar o vizinho errava justamente a resposta de uma palavra, em que o vizinho é quem
+    // perguntou. Medido em 22/12/2026 com 11 trechos curtos: 4 certos herdando, 10 assim.
+    // Se outro trecho cobre o curto inteiro, quem fala ali é outra pessoa ("Aham").
     const comLabel = segs.filter(s => s.label);
+    const centros = new Map();
+    lab.forEach((k, i) => {
+      const id = `SPEAKER_${k + 1}`;
+      if (!centros.has(id)) centros.set(id, new Float32Array(embs[i].length));
+      const c = centros.get(id);
+      for (let t = 0; t < c.length; t++) c[t] += embs[i][t];
+    });
+    centros.forEach(unitario);
+    for (const s of segs) {
+      if (s.label || s.end - s.start < MIN_CURTO) continue;
+      signal?.throwIfAborted();
+      const cobre = new Set(comLabel.filter(a => a.start <= s.start && a.end >= s.end).map(a => a.label));
+      const v = await vozDe(s.start - FOLGA_CURTO, s.end + FOLGA_CURTO);
+      let melhor = null, m = -Infinity;
+      for (const [id, c] of centros) {
+        if (cobre.has(id) && cobre.size < centros.size) continue;
+        let p = 0; for (let t = 0; t < c.length; t++) p += c[t] * v[t];
+        if (p > m) { m = p; melhor = id; }
+      }
+      s.label = melhor;
+    }
+    // menor que isso não dá para comparar: herda o vizinho mais próximo
     for (const s of segs) {
       if (s.label) continue;
       let melhor = null, d = Infinity;

@@ -238,6 +238,15 @@ Laptop com Iris Xe, Chrome, `servir.py`. Entrevista sintética de 63,3 s com as 
 - **GreenPT**: aceita chamada do navegador e devolve 2 falantes e pontuação, mas atribuiu 23 das 160 palavras ao falante errado, juntando perguntas e respostas curtas. Por isso a diarização local passou a valer também nesse modo.
 - **OpenRouter**: o aviso de cobertura de tempo disparava com 84% sem faltar palavra, porque os tempos vêm justos e as pausas entre turnos contavam como buraco. Com diarização local, a cobertura passou a considerar só o tempo com voz, com folga de 0,25 s nas bordas de cada turno. Sem diarização, vale a conta antiga sobre o áudio todo. Conferido com resposta simulada nos tempos da chamada real, não com nova chamada paga: 96% sem perda, e 80% com aviso ao retirar um turno de 9 s. Uma pergunta de 2,6 s retirada não derruba a cobertura abaixo de 90%, e quem avisa é `falaSemPalavras()`. A voz sem texto que ela encontra também é descontada da cobertura mostrada, porque o turno se estica por cima da frase que falta.
 - **Chamadas reais em 22/12/2026**, com áudio sintético: GreenPT com diarização local deu 10 turnos e cobertura de 100%, com 3 palavras na troca de turno no falante errado. Após a correção, nova chamada real com o mesmo áudio deu 10 turnos e nenhuma palavra no falante errado. OpenRouter com retenção zero foi atendido, com 10 turnos e cobertura de 100%.
+- **Áudio sintético difícil em 22/12/2026** (3min35, 3 pessoas, 577 palavras, com sobreposição, eco, ventilador, telefone e respostas de uma palavra), antes da correção abaixo. O falante errado é a parcela das palavras transcritas:
+
+| Serviço | Erro de palavra | Faltaram | Falante errado |
+|---|---|---|---|
+| OpenRouter large-v3-turbo | 4,5% | 16 | 6,0% |
+| GreenPT green-s | 7,8% | 33 | não vale: rodou com 1 falante |
+| TAGARELA WASM | 23,4% | 121 | 8,1% |
+
+- **Trecho curto é comparado, não herdado.** Com menos de 0,7 s não entra no agrupamento, mas de 0,3 s para cima vai para o centro de voz mais parecido, com 0,1 s de folga de cada lado. Dos 11 trechos curtos desse áudio, herdar o vizinho acertava 4 e a comparação acerta 10, contando a regra de que o trecho coberto por outro inteiro é de outra pessoa. Com as palavras do gabarito, os erros de falante caem de 46 para 42 em 577, e as três respostas curtas do bloco de perguntas rápidas ficam certas. Limites que continuam: vozes parecidas em troca rápida caem num trecho só, e palavra em fala sobreposta vai para o trecho de maior probabilidade.
 
 ## Não verificado
 
