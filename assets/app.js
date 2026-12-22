@@ -233,9 +233,18 @@ function captureCfg() {
   S.dec = $('dec').value;
 
 }
+let backendWhisper = null;
 document.querySelector('section[data-step="2"]').addEventListener('input', e => {
   if (e.target.id === 'apiKey') return;
-  captureCfg(); save();
+  const anterior = S.model;
+  captureCfg();
+  // O TAGARELA começa em WASM: na Iris Xe ele levou 42s contra 50s em WebGPU, com o mesmo
+  // texto. Ao voltar para o Whisper, vale o backend de antes. A escolha manual continua valendo.
+  if (e.target.id === 'model' && (anterior === TAGARELA) !== (S.model === TAGARELA)) {
+    if (S.model === TAGARELA) { backendWhisper = S.device; S.device = 'wasm'; }
+    else S.device = backendWhisper ?? sugerirCfg().device;
+  }
+  save();
   atualizaTamanho();                               // modelo e backend mudam o download
   renderSugestao();                                // o botão some quando a escolha já é a sugerida
   if (e.target.id === 'diar' || e.target.id === 'model') syncCfg();

@@ -4,6 +4,11 @@ Datas no formato dia/mês/ano. As medições citadas estão nas [notas técnicas
 
 ## 21/12/2026
 
+### Após os testes com serviços externos e placa de vídeo
+
+- Aviso quando há voz sem texto correspondente. O Whisper Small pulava frases inteiras e o log terminava sem alerta. Depende da diarização local, então não vale para o GreenPT nem com a diarização desligada.
+- O TAGARELA passa a começar em WASM (CPU) quando é selecionado. Ao voltar para o Whisper, o backend anterior é restaurado.
+
 ### Correções após revisão
 
 - A autorização de envio vale só para o arquivo que estava na tela. Uma URL lenta que terminava depois da confirmação trocava o áudio sem avisar, e o arquivo novo seguia com a autorização do anterior.

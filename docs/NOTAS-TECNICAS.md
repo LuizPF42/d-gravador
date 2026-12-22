@@ -214,9 +214,32 @@ Levantamento de um dia, para não ser refeito. O candidato é o **Parakeet TDT 0
 - **O caminho sem escrever código** era o servidor `groxaxo/parakeet-tdt-0.6b-v3-fastapi-openai` (MIT, 212 estrelas), que expõe `POST /v1/audio/transcriptions` com `verbose_json` e lista `words`. Isso servia quando o app tinha o motor `remote` estilo OpenAI; **com o corte para dois motores, não há mais onde apontar**, então reaproveitar exigiria reintroduzir aquele motor. Ficam registradas as duas armadilhas, caso volte: o serviço de CPU está atrás de `profiles: ["cpu"]` no compose, e o servidor **não tem CORS** (o `main.py` só importa `FastAPI`).
 - **Sortformer (diarização do fluidaudio) não compensa.** É CC-BY-NC-4.0, contra o Apache-2.0 do wespeaker atual, então **pioraria** o licenciamento. Tem teto de 4 locutores. O próprio código diz que o caminho de áudio longo é "a follow-up", enquanto os arquivos reais têm 38 min. E no teste ele marcou todos os segmentos visíveis como `spk0` embora reportasse "2 speakers" no resumo — não conclusivo, porque a lista completa nunca foi obtida.
 
+## Serviços externos e WebGPU medidos em 21/12/2026
+
+Laptop com Iris Xe, Chrome, `servir.py`. Entrevista sintética de 63,3 s com as vozes Maria e Daniel do Windows, 10 turnos, 161 palavras. É outro áudio, não comparável direto com o das vozes do Piper.
+
+| motor | backend | decoder | erro de palavra | turnos |
+|---|---|---|---|---|
+| Small | WebGPU | q4 (padrão) | 11,8% | 10 |
+| Small | WebGPU | fp32 | 16,8% | 10 |
+| Small | WebGPU | int8 | parado em "Compilando shaders" por mais de 4 min | |
+| Small | WASM | int8 (padrão) | 0,0% | 10 |
+| Small | WASM | q4 | 11,8% | 10 |
+| Small | WASM | fp32 | 16,8% | 10 |
+| TAGARELA | WebGPU | int8 | 0,0%, 50 s | 10 |
+| TAGARELA | WASM | int8 | 0,0%, 42 s | 10 |
+| GreenPT green-s | | | 0,6%, 4 s | 7 |
+| OpenRouter large-v3-turbo | | | 0,6%, 13 s | 10 |
+
+- **O Small pula frases inteiras, e isso acompanha a precisão do decoder, não o backend.** q4 e fp32 erram igual em WebGPU e em WASM. O int8 acertou aqui, mas um áudio só não prova que ele seja seguro.
+- **A cobertura não via a perda**, porque a frase falta tanto em `out.text` quanto em `out.chunks`. `falaSemPalavras()` compara com a diarização, que ouviu o áudio por conta própria: soma a voz entre o começo de uma palavra e o da seguinte. O maior vão foi 0,92 s nas execuções sem erro e 2,0, 3,4 e 8,5 s onde faltou frase. O limiar de 1,8 s vem de um único áudio sintético, e hesitação longa em gravação real pode dar alarme falso.
+- **O encoder INT8 do TAGARELA roda em WebGPU**, apesar de o `getParakeetModel` do parakeet.js forçar fp32 nesse caso. O app usa `fromUrls`, que não passa por essa troca. Na Iris Xe não houve ganho. Falta medir em placa dedicada.
+- **GreenPT**: aceita chamada do navegador e devolve 2 falantes e pontuação, mas atribuiu 23 das 160 palavras ao falante errado, juntando perguntas e respostas curtas.
+- **OpenRouter**: o aviso de cobertura de tempo disparou com 84% sem faltar palavra. Os tempos vêm justos e as pausas entre turnos contam como buraco.
+
 ## Não verificado
 
-Ainda falta validar transcrições pagas com contas dos dois serviços.
+Áudio longo nos dois serviços externos e o aviso de voz sem texto em gravação real.
 
 ## Convenções
 

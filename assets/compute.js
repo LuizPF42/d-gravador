@@ -116,6 +116,30 @@ function friendly(e) {
   return e.stack || e.message;
 }
 
+// O modelo pode pular uma frase inteira e entregar texto e palavras coerentes entre si,
+// e aí a cobertura por palavras dá 100%. A diarização ouviu o áudio por conta própria:
+// voz detectada por vários segundos sem nenhuma palavra começando é fala omitida.
+// Medido em 21/12/2026: até 0,92s em transcrição sem erro, e de 2,0s a 8,5s onde faltou frase.
+const FALA_MUDA_S = 1.8;
+function falaSemPalavras(words, segments, duration) {
+  // Itens com várias palavras são segmentos, e o começo deles não diz onde cada uma está.
+  if (!words?.length || !segments?.length || words.some(w => /\S\s+\S/.test(w.text))) return [];
+  const voz = [];
+  for (const g of [...segments].sort((a, b) => a.start - b.start)) {
+    const u = voz.at(-1);
+    if (u && g.start <= u.end) u.end = Math.max(u.end, g.end);
+    else voz.push({ start: g.start, end: g.end });
+  }
+  const inicios = words.map(w => w.timestamp?.[0]).filter(t => t != null).sort((a, b) => a - b);
+  const marcos = [0, ...inicios, duration], achados = [];
+  for (let i = 1; i < marcos.length; i++) {
+    const [a, b] = [marcos[i - 1], marcos[i]];
+    const fala = voz.reduce((s, v) => s + Math.max(0, Math.min(b, v.end) - Math.max(a, v.start)), 0);
+    if (fala >= FALA_MUDA_S) achados.push({ start: a, end: b });
+  }
+  return achados;
+}
+
 // ---- execução ----------------------------------------------------------------
 async function run(c) {
   const envio = new AbortController();
@@ -197,6 +221,11 @@ async function run(c) {
       log(`Cobertura de tempo de ${(cobTempo * 100).toFixed(0)}%: ${fmtDur(duration - coberto)} do áudio ficaram ` +
           'sem turno nenhum. Pode ser silêncio, mas esta medida subestima a perda real em cerca de 3×, porque os ' +
           'turnos se esticam por cima dos buracos. Trate como piso e compare com outro modelo antes de confiar.', 'warn');
+
+    const omitidos = falaSemPalavras(res.words, segments, duration);
+    if (omitidos.length)
+      log(`Há voz sem texto correspondente em ${omitidos.map(o => `${fmt(o.start)}–${fmt(o.end)}`).join(', ')}. ` +
+          'O modelo pode ter pulado frases. Ouça esses trechos e compare com outro modelo.', 'warn');
 
     const l = loopScore(texto);
     if (l && l.r >= LOOP_MIN)
