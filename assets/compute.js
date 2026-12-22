@@ -125,7 +125,7 @@ async function run(c) {
     // O GreenPT devolve os falantes. Nos outros modos, o pyannote roda aqui.
     const pDiar = (c.diar && c.engine !== 'greenpt')
       ? (async () => { await loadDiarizer(); const t = performance.now();
-          const s = await diarize(audio, c.nspk); tDiar = (performance.now() - t) / 1000; return s; })()
+          const s = await diarize(audio, c.nspk, envio.signal); tDiar = (performance.now() - t) / 1000; return s; })()
       : Promise.resolve(null);
     const pAsr = (async () => {
       if (c.engine === 'local') await loadASR(c);
@@ -134,12 +134,22 @@ async function run(c) {
       tAsr = (performance.now() - t) / 1000;
       return r;
     })();
+    // Quem falha primeiro interrompe o outro, e o motivo viaja no abort: assim o erro
+    // mostrado é o original. Sem interromper a diarização, uma chave recusada só aparecia
+    // depois de separar os falantes do arquivo inteiro.
     const [diarResult, asrResult] = await Promise.allSettled([
-      pDiar.catch(error => { envio.abort(); throw error; }), pAsr,
+      pDiar.catch(error => {
+        envio.abort(error);
+        post({ t: 'prog', canal: 'diar', label: 'Separação de falantes interrompida', pct: 0 });
+        throw error;
+      }),
+      pAsr.catch(error => { envio.abort(error); throw error; }),
     ]);
-    if (diarResult.status === 'rejected') throw diarResult.reason;
     if (asrResult.status === 'rejected') throw asrResult.reason;
-    const segments = diarResult.value, res = asrResult.value;
+    // Texto pronto não se joga fora: pode ter custado uma hora de máquina ou dinheiro.
+    if (diarResult.status === 'rejected')
+      log('A separação de falantes falhou e a transcrição foi mantida sem falantes. ' + friendly(diarResult.reason), 'err');
+    const segments = diarResult.value ?? null, res = asrResult.value;
 
     let turns, texto = res.text;
     if (c.engine === 'greenpt') {
@@ -155,7 +165,7 @@ async function run(c) {
       texto = limpo.map(w => w.text).join('').trim() || texto;
     } else {
       turns = [{ speaker: null, start: 0, end: duration, text: (res.text ?? '').trim() }];
-      if (c.diar) log('Não há marcações de tempo para separar as falas.', 'warn');
+      if (segments) log('Não há marcações de tempo para separar as falas.', 'warn');
     }
 
     // Cobertura em PALAVRAS, não em tempo. Somar a duração dos turnos subestimava a
@@ -172,7 +182,9 @@ async function run(c) {
     // (2) TEMPO: trechos sem turno nenhum, que pega o caso em que o modelo não
     // produziu nada ali e a checagem de palavras não enxerga.
     const contarP = s => (String(s ?? '').match(/\S+/g) ?? []).length;
-    const nTexto = contarP(res.text), nChunks = res.words?.length ?? 0;
+    // Conta as palavras dentro de cada item, porque no OpenRouter um item pode ser um
+    // segmento ou um trecho inteiro, e não uma palavra.
+    const nTexto = contarP(res.text), nChunks = contarP(res.words?.map(w => w.text).join(''));
     const cobPalavras = nTexto > 0 && nChunks > 0 ? Math.min(1, nChunks / nTexto) : 1;
     if (cobPalavras < 0.95)
       log(`O modelo transcreveu ${nTexto} palavras, mas só ${nChunks} vieram com marcação de tempo: ` +

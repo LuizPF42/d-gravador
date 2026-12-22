@@ -19,7 +19,7 @@ O D·Gravador é um projeto pessoal em desenvolvimento, distribuído sob licenç
 | Modo | Transcrição | Separação de falantes | Cobrança |
 |---|---|---|---|
 | **Local** (padrão) | Whisper Small por padrão ou TAGARELA v1 INT8 experimental para PT-BR. Usa CPU ou WebGPU. | pyannote + WeSpeaker no dispositivo | Grátis |
-| **GreenPT** | Green-S Pro na União Europeia | GreenPT v2 | € 0,23/h com idioma escolhido ou € 0,28/h no modo multilíngue |
+| **GreenPT** | Green-S em português, espanhol, francês e italiano. Green-S Pro em inglês, alemão e no modo multilíngue. Na União Europeia. | GreenPT v2 | € 0,23/h com idioma escolhido ou € 0,28/h no modo multilíngue |
 | **OpenRouter** | Whisper Large V3 Turbo via provedor externo. Reserve para material público sem dados pessoais. | pyannote + WeSpeaker no dispositivo, se ativado | [Tarifa do provedor](https://openrouter.ai/openai/whisper-large-v3-turbo) |
 
 Para usar um serviço externo, crie uma chave pessoal no [GreenPT](https://account.greenpt.ai/) ou [OpenRouter](https://openrouter.ai/settings/keys), cole no passo 2 e confirme o destino no passo 5. Não há troca automática de serviço. Desative a diarização no OpenRouter se o computador não comportar o pyannote.
@@ -30,7 +30,7 @@ Os modos externos enviam apenas o canal de áudio decodificado em WAV mono de 16
 
 O **Whisper Small** vem selecionado em instalações novas. Quem já escolheu outro modelo mantém a preferência.
 
-O **TAGARELA v1 INT8** é uma opção experimental para português brasileiro. Selecione o modelo no passo **Configurações**. O primeiro uso faz um download de cerca de 673 MB para a transcrição. A escolha de diarização continua disponível e usa o mesmo pipeline local de separação de falantes. Em WebGPU, o encoder usa a GPU onde a operação é suportada e o decoder roda em WASM. Em caso de falha com WebGPU, tente WASM (CPU).
+O **TAGARELA v1 INT8** é uma opção experimental para português brasileiro. Selecione o modelo no passo **Configurações**. O primeiro uso faz um download de cerca de 673 MB para a transcrição, que fica guardado no navegador. A escolha de diarização continua disponível e usa o mesmo pipeline local de separação de falantes. Em WebGPU, o encoder usa a GPU onde a operação é suportada e o decoder roda em WASM. Em caso de falha com WebGPU, tente WASM (CPU).
 
 O modelo foi ajustado a partir do Parakeet TDT v3. O D·Gravador usa a versão ONNX INT8 de Alef Iury, licenciada em CC BY 4.0, e executa a inferência com parakeet.js 1.4.4. [Créditos e licença do TAGARELA v1 INT8](https://huggingface.co/alefiury/parakeet-tdt-0.6b-v3-ptBR-TAGARELA-onnx) · [parakeet.js](https://github.com/ysdede/parakeet.js)
 
@@ -72,7 +72,7 @@ Não use `py -m http.server`: ele serve igual, mas sem os cabeçalhos. Para sabe
 
 Servir também é o que faz o **microfone** funcionar, porque o navegador só libera captura de áudio em `https://` ou `http://localhost`.
 
-Depois é só seguir os passos. Entrada por arquivo, arrastar e soltar, microfone ou URL direta. Saída em turnos por locutor na tela, com exportação em TXT, SRT, VTT, JSON e QDPX. Clique no nome de um locutor para renomeá-lo antes de exportar.
+Depois é só seguir os passos. Entrada por arquivo, arrastar e soltar, microfone ou URL direta. Saída em turnos por locutor na tela, com exportação em TXT, SRT, VTT, JSON e QDPX. Clique no nome de um locutor para renomeá-lo antes de exportar. Se a diarização dividir uma pessoa em dois locutores, dê o mesmo nome aos dois e eles viram um código só no QDPX.
 
 ## Exportações
 

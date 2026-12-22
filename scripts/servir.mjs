@@ -42,9 +42,12 @@ const MIME = {
 };
 
 http.createServer((req, res) => {
-  const pedido = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  let pedido;
+  try { pedido = decodeURIComponent(new URL(req.url, 'http://x').pathname); }
+  catch { res.writeHead(400).end('400'); return; }   // URL malformada derrubava o servidor
   const alvo = path.join(RAIZ, pedido === '/' ? 'index.html' : pedido);
-  if (!alvo.startsWith(RAIZ)) { res.writeHead(403).end('403'); return; }   // sem subir de pasta
+  // Com o separador: sem ele, a pasta vizinha "d-gravador-audios" passava no teste.
+  if (!alvo.startsWith(RAIZ + path.sep)) { res.writeHead(403).end('403'); return; }   // sem subir de pasta
   fs.readFile(alvo, (erro, dados) => {
     if (erro) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Não encontrado: ' + pedido); return; }
     res.writeHead(200, {
@@ -56,7 +59,7 @@ http.createServer((req, res) => {
     });
     res.end(dados);
   });
-}).listen(PORTA, () => {
+}).listen(PORTA, '127.0.0.1', () => {   // só esta máquina, como o servir.py: a pasta pode ter gravações
   console.log(`Servindo ${RAIZ}`);
   console.log(`Abra:  http://localhost:${PORTA}`);
   console.log('Ctrl+C para parar.');

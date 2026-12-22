@@ -5,26 +5,41 @@ self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, me
 
   async function loadTagarela(c) {
     const cdn = 'https://cdn.jsdelivr.net/npm/';
-    const base = 'https://huggingface.co/' + c.model + '/resolve/6235416f71c11eeaf81c534c9a78b1ebd38ecdb9/';
     prog('asr', 'Carregando TAGARELA', null, 'Até 673 MB no primeiro uso');
-    const { fromUrls } = await import(cdn + 'parakeet.js@1.4.4/+esm');
-    const model = await fromUrls({
-      encoderUrl: base + 'encoder-model.int8.onnx',
-      decoderUrl: base + 'decoder_joint-model.int8.onnx',
-      tokenizerUrl: base + 'vocab.txt',
-      preprocessorUrl: base + 'nemo128.onnx',
-      preprocessorBackend: 'onnx',
-      backend: c.device === 'webgpu' ? 'webgpu-hybrid' : 'wasm',
-      cpuThreads: crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1,
-      wasmPaths: cdn + 'onnxruntime-web@1.24.1/dist/',
+    const { fromUrls, getModelFile } = await import(cdn + 'parakeet.js@1.4.4/+esm');
+    // getModelFile guarda os arquivos no IndexedDB. Entregar a URL direto ao runtime deixa
+    // o reaproveitamento para o cache HTTP, que no Chromium recusa arquivo deste tamanho:
+    // medido com 650 MB, o download se repetia a cada abertura da página.
+    const pc = mkProgress('asr');
+    const baixar = arquivo => getModelFile(c.model, arquivo, {
+      revision: '6235416f71c11eeaf81c534c9a78b1ebd38ecdb9',
+      progress: p => pc({ status: 'progress', ...p }),
     });
+    const encoderUrl = await baixar('encoder-model.int8.onnx');
+    const decoderUrl = await baixar('decoder_joint-model.int8.onnx');
+    const tokenizerUrl = await baixar('vocab.txt');
+    const preprocessorUrl = await baixar('nemo128.onnx');
+    prog('asr', 'Carregando TAGARELA', null, 'Preparando o modelo');
+    let model;
+    try {
+      model = await fromUrls({
+        encoderUrl, decoderUrl, tokenizerUrl, preprocessorUrl,
+        preprocessorBackend: 'onnx',
+        backend: c.device === 'webgpu' ? 'webgpu-hybrid' : 'wasm',
+        cpuThreads: crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1,
+        wasmPaths: cdn + 'onnxruntime-web@1.24.1/dist/',
+      });
+    } finally {
+      // O preprocessador fica: a biblioteca pode recriar a sessão dele no primeiro uso.
+      for (const url of [encoderUrl, decoderUrl, tokenizerUrl]) URL.revokeObjectURL(url);
+    }
     return {
       transcribe: pcm => model.transcribeLongAudio(pcm, SR, {
         returnTimestamps: 'word', chunkLengthS: 40, enableProfiling: false,
       }),
       dispose: () => Promise.allSettled([
         model.encoderSession.release(), model.joinerSession.release(),
-        model.onnxPreprocessor?.session?.release(),
+        model.preprocessor?.session?.release(),
       ]),
     };
   }
@@ -199,8 +214,11 @@ self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, me
       textos.push(j.text.trim());
       const trechos = j.words?.length ? j.words : j.segments;
       if (trechos?.length) {
-        for (const t of trechos) turns.push({
-          text: ' ' + (t.word ?? t.text ?? '').trim(),
+        // A lista de palavras costuma vir sem pontuação, que só existe no texto completo.
+        const tokens = j.text.trim().split(/\s+/);
+        const alinhado = trechos === j.words && tokens.length === trechos.length;
+        for (const [k, t] of trechos.entries()) turns.push({
+          text: ' ' + ((alinhado && tokens[k]) || t.word || t.text || '').trim(),
           timestamp: [offset + (t.start ?? 0), offset + (t.end ?? t.start ?? 0)]
         });
       } else if (j.text.trim()) {
