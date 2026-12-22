@@ -1,6 +1,6 @@
 'use strict';
 
-self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, memoria, buildTurns }) => {
+self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, memoria }) => {
   let asr = null, asrKey = '';
 
   async function loadTagarela(c) {
@@ -159,6 +159,7 @@ self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, me
   async function greenPT(audio, c) {
     const url = new URL('https://api.greenpt.ai/v1/listen');
     url.search = new URLSearchParams({ model: c.model, language: c.lang || 'multi', punctuate: 'true' });
+    // Os falantes do serviço são a reserva para quando a diarização local falha.
     if (c.diar) url.searchParams.set('diarize_model', 'v2');
     prog('asr', 'Transcrevendo com GreenPT', 5);
     // Só as amostras de áudio, sem nome, vídeo ou metadados do arquivo original.
@@ -173,10 +174,7 @@ self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, me
       timestamp: [w.start, w.end],
       speaker: c.diar && Number.isInteger(w.speaker) ? 'SPEAKER_' + (w.speaker + 1) : null
     }));
-    const turns = words.length ? buildTurns(words, null) : [];
-    if (!turns.length && alt.transcript.trim())
-      turns.push({ start: 0, end: audio.length / SR, speaker: null, text: alt.transcript });
-    return { turns, text: alt.transcript };
+    return { words, text: alt.transcript };
   }
 
   // Trechos curtos evitam o limite de tempo do provedor. Prefira pausas perto do corte.
@@ -206,7 +204,9 @@ self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, me
       const body = JSON.stringify({
         model: c.model, input_audio: { data: btoa(bin), format: 'wav' },
         ...(c.lang ? { language: c.lang } : {}),
-        response_format: 'verbose_json', timestamp_granularities: ['word']
+        response_format: 'verbose_json', timestamp_granularities: ['word'],
+        // Só provedores sem retenção e sem uso dos dados. Se nenhum atender, o pedido falha.
+        provider: { zdr: true, data_collection: 'deny' },
       });
       const j = await enviarAudio('https://openrouter.ai/api/v1/audio/transcriptions',
         c.key, body, 'application/json', 'Bearer', signal);

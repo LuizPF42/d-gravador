@@ -43,7 +43,7 @@ const REMOTOS = {
   greenpt: { nome: 'GreenPT', modelo: 'green-s-pro', conta: 'https://account.greenpt.ai/',
     aviso: 'O áudio será enviado ao GreenPT na União Europeia. Dados sensíveis exigem acordo prévio por escrito.' },
   openrouter: { nome: 'OpenRouter', modelo: 'openai/whisper-large-v3-turbo', conta: 'https://openrouter.ai/settings/keys',
-    aviso: 'O áudio será enviado em trechos ao OpenRouter e ao provedor selecionado pelo serviço. Use apenas material público sem dados pessoais.' }
+    aviso: 'O áudio será enviado em trechos ao OpenRouter e ao provedor selecionado pelo serviço, só entre os que declaram não reter os dados. Use apenas material público sem dados pessoais.' }
 };
 // Com idioma escolhido, a documentação do GreenPT só lista inglês e alemão no Green-S Pro,
 // entre os idiomas daqui. Português, espanhol, francês e italiano são do Green-S, pelo
@@ -125,7 +125,7 @@ function cfg() {                                   // tudo que o worker precisa,
   const c = {
     engine: S.engine, model: modeloRemoto(S.engine, S.lang) ?? S.model, device: S.device,
     tagarela, dec: tagarela ? 'int8' : S.dec, lang: tagarela ? 'pt' : S.lang,
-    diar: S.diar, nspk: S.engine === 'greenpt' ? 0 : +S.nspk || 0,
+    diar: S.diar, nspk: +S.nspk || 0,
     tamMB: tamMB(S.model, S.device),
   };
   c.taxa = rateOf('asr', c).r;
@@ -209,11 +209,9 @@ function syncCfg() {
   $('f-sugestao').hidden = !local;
   $('remote').hidden = local;
   $('dec').closest('details').hidden = !local || tagarela;
-  $('nspk').closest('.field').hidden = S.engine === 'greenpt';
   $('nspk').disabled = !S.diar;
-  $('diarHelp').textContent = S.engine === 'greenpt'
-    ? 'O GreenPT identifica automaticamente os falantes durante a transcrição.'
-    : 'O pyannote separa as vozes neste dispositivo. Desative para evitar o download e o processamento local da diarização.';
+  $('diarHelp').textContent = 'O pyannote separa as vozes neste dispositivo. Desative para evitar o download e o processamento local da diarização.' +
+    (S.engine === 'greenpt' ? ' Se a separação local falhar, o app usa os falantes identificados pelo GreenPT.' : '');
   if (!local) {
     const r = REMOTOS[S.engine];
     $('keyLabel').textContent = 'Chave de API do ' + r.nome;
@@ -600,7 +598,7 @@ function estimar() {
   const partes = [];
   let algumChute = false;
   let tDiar = 0, tAsr = 0;
-  if (c.diar && c.engine !== 'greenpt') {
+  if (c.diar) {
     const { r, aprendida } = rateOf('diar', c);
     tDiar = dur / r; partes.push({ nome: 'Diarização (local, em paralelo)', s: tDiar, aprendida });
     algumChute ||= !aprendida;

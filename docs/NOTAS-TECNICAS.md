@@ -40,8 +40,8 @@ O assistente tem cinco passos. Quando usado, o pyannote roda em paralelo com a t
 
 Três motores
 - `local` — Whisper via transformers.js em WebGPU/WASM, com a diarização rodando ao lado no navegador.
-- `greenpt` envia WAV para /v1/listen. A separação de falantes vem por palavra. O modelo depende do idioma: a [documentação](https://docs.greenpt.ai/audio-prerecorded), lida em 21/12/2026, não lista português no `green-s-pro` com idioma fixo, e sim no `green-s`.
-- `openrouter` envia WAV em base64 para /api/v1/audio/transcriptions. A montagem dos turnos usa os tempos de cada trecho e a diarização local.
+- `greenpt` envia WAV para /v1/listen. A montagem dos turnos usa os tempos das palavras e a diarização local. O falante que o serviço marca por palavra fica de reserva para quando ela falha. O modelo depende do idioma: a [documentação](https://docs.greenpt.ai/audio-prerecorded), lida em 21/12/2026, não lista português no `green-s-pro` com idioma fixo, e sim no `green-s`.
+- `openrouter` envia WAV em base64 para /api/v1/audio/transcriptions. A montagem dos turnos usa os tempos de cada trecho e a diarização local. O pedido leva `provider: { zdr: true, data_collection: 'deny' }`. Em 21/12/2026, os três provedores do modelo (DeepInfra, Prime Intellect e Groq) estavam na lista pública de retenção zero do OpenRouter.
 
 ## Diarização (a parte que mais importa)
 
@@ -194,7 +194,7 @@ Não foi possível testar WebGPU fora do navegador, então não se sabe se `q4` 
 - **Perda de dispositivo WebGPU** chega como texto interno do Dawn (`A valid external Instance reference no longer exists`), que não diz nada a ninguém — é a mesma armadilha do `ErrorEvent` vazio. `friendly()` traduz, e o `unhandledrejection` do worker passa por ele em vez de despejar a mensagem crua.
 - Os cortes do OpenRouter procuram uma pausa nos últimos cinco segundos de cada bloco de três minutos.
 - A estimativa remota usa o histórico por serviço após a primeira medição.
-- **Falha de uma etapa.** Quem falha aborta a outra por `envio`, com o erro original como motivo. A diarização confere o sinal a cada janela. Se só a diarização falhar, o texto pronto é entregue sem falantes. No OpenRouter, a falha da diarização ainda interrompe os envios que faltam, para não gerar cobrança.
+- **Falha de uma etapa.** Quem falha aborta a outra por `envio`, com o erro original como motivo. A diarização confere o sinal a cada janela. Se só a diarização falhar, o texto pronto é entregue sem falantes, ou com os do GreenPT nesse modo. No OpenRouter, a falha da diarização ainda interrompe os envios que faltam, para não gerar cobrança.
 - **Os pesos do TAGARELA passam por `getModelFile` do parakeet.js, que grava no IndexedDB.** Medido em Chromium com um arquivo de 650 MB e cabeçalho de cache de um ano: o cache HTTP não o guarda, e duas visitas deram dois downloads. Com 20 MB, deram um. Com o modelo real, a segunda abertura baixou 642 MB antes da mudança e 0 MB depois, por servidor e em `file://`. O armazenamento é separado por endereço, então trocar a porta do servidor baixa tudo de novo.
 - **TAGARELA e Small medidos em 21/12/2026** numa entrevista sintética de 63 s, com duas vozes do Piper (`faber` e `cadu`), 10 turnos e 161 palavras, em WASM com 4 núcleos: TAGARELA com 1,2% de erro de palavra e Small com 0,6%, ambos com 10 de 10 turnos e 2 locutores. É voz limpa e não prediz gravação real. Com uma voz por canal, ler só o primeiro canal deixava 60 das 161 palavras e 1 locutor. Com a média, 160 e 2.
 - **Autorização de envio.** `decode()` redesenha a confirmação quando troca o áudio, o que desmarca a caixa. `carga` descarta o carregamento que não é o mais recente.
@@ -234,12 +234,12 @@ Laptop com Iris Xe, Chrome, `servir.py`. Entrevista sintética de 63,3 s com as 
 - **O Small pula frases inteiras, e isso acompanha a precisão do decoder, não o backend.** q4 e fp32 erram igual em WebGPU e em WASM. O int8 acertou aqui, mas um áudio só não prova que ele seja seguro.
 - **A cobertura não via a perda**, porque a frase falta tanto em `out.text` quanto em `out.chunks`. `falaSemPalavras()` compara com a diarização, que ouviu o áudio por conta própria: soma a voz entre o começo de uma palavra e o da seguinte. O maior vão foi 0,92 s nas execuções sem erro e 2,0, 3,4 e 8,5 s onde faltou frase. O limiar de 1,8 s vem de um único áudio sintético, e hesitação longa em gravação real pode dar alarme falso.
 - **O encoder INT8 do TAGARELA roda em WebGPU**, apesar de o `getParakeetModel` do parakeet.js forçar fp32 nesse caso. O app usa `fromUrls`, que não passa por essa troca. Na Iris Xe não houve ganho. Falta medir em placa dedicada.
-- **GreenPT**: aceita chamada do navegador e devolve 2 falantes e pontuação, mas atribuiu 23 das 160 palavras ao falante errado, juntando perguntas e respostas curtas.
-- **OpenRouter**: o aviso de cobertura de tempo disparou com 84% sem faltar palavra. Os tempos vêm justos e as pausas entre turnos contam como buraco.
+- **GreenPT**: aceita chamada do navegador e devolve 2 falantes e pontuação, mas atribuiu 23 das 160 palavras ao falante errado, juntando perguntas e respostas curtas. Por isso a diarização local passou a valer também nesse modo.
+- **OpenRouter**: o aviso de cobertura de tempo disparava com 84% sem faltar palavra, porque os tempos vêm justos e as pausas entre turnos contavam como buraco. Com diarização local, a cobertura passou a considerar só o tempo com voz, com folga de 0,25 s nas bordas de cada turno. Sem diarização, vale a conta antiga sobre o áudio todo. Conferido com resposta simulada nos tempos da chamada real, não com nova chamada paga: 96% sem perda, e 80% com aviso ao retirar um turno de 9 s. Uma pergunta de 2,6 s retirada não derruba a cobertura abaixo de 90%, e quem avisa é `falaSemPalavras()`. A voz sem texto que ela encontra também é descontada da cobertura mostrada, porque o turno se estica por cima da frase que falta.
 
 ## Não verificado
 
-Áudio longo nos dois serviços externos e o aviso de voz sem texto em gravação real.
+Chamada real do GreenPT com a diarização local e do OpenRouter com a exigência de retenção zero, ambas testadas só com resposta simulada. Áudio longo nos dois serviços externos e o aviso de voz sem texto em gravação real.
 
 ## Convenções
 
@@ -258,7 +258,7 @@ Na raiz, execute `py scripts/servir.py` ou `node scripts/servir.mjs` para testar
 5. Áudio longo (30 min ou mais): a aba não trava e a barra progride nas duas etapas.
 6. Máquina sem WebGPU: aviso no passo 2, opção desabilitada e o bloco "Sugestão para esta máquina" apontando base em WASM. Em máquina com GPU, o bloco deve dizer se há fp16 e o botão "Aplicar sugestão" deve aparecer só quando a escolha atual diverge da sugerida.
 7. Durante uma execução, arrastar arquivo, Enter no campo de URL e gravar não interferem.
-8. **Regressão de qualidade**: rodar o clipe sintético de 2 min (receita em "Qualidade medida contra gabarito") e conferir contra os números da tabela. O small deve dar ~2% de erro, 16 turnos e nenhum aviso. **Atenção ao número de cobertura que a interface mostra: ele é `Math.min(cobPalavras, cobTempo)`, e no gabarito o esperado é ~94%**, porque as 15 pausas de 0,40s são 5% do clipe por construção. 94% não é regressão: o aviso de tempo só dispara abaixo de 90% e o de palavras abaixo de 95%. O que é regressão é **aviso**, não o número. Qualquer aviso de cobertura ou de tempo fora de ordem ali é regressão.
+8. **Regressão de qualidade**: rodar o clipe sintético de 2 min (receita em "Qualidade medida contra gabarito") e conferir contra os números da tabela. O small deve dar ~2% de erro, 16 turnos e nenhum aviso. **Atenção ao número de cobertura que a interface mostra: ele é `Math.min(cobPalavras, cobTempo)`, e no gabarito o esperado é ~94%**, porque as 15 pausas de 0,40s são 5% do clipe por construção. Isso vale sem diarização. Com ela, as pausas saem da conta e o número sobe. 94% não é regressão: o aviso de tempo só dispara abaixo de 90% e o de palavras abaixo de 95%. O que é regressão é **aviso**, não o número. Qualquer aviso de cobertura ou de tempo fora de ordem ali é regressão.
 
 9. **Costura da segmentação, sem baixar modelo.** Em uma cópia de teste de `assets/diarization.js`, injete modelos simulados e passe o PCM sintético a `diarize(audio, nspk)`. O segmentador falso devolve `{logits:{dims:[1,F,7],data}}`, com `F = floor((n-991)/270)+1`. O modelo de embeddings falso lê o recorte para embutir a verdade. Use um callback de log na fábrica. Como controle, reduza `PERMS` a `[[0,1,2]]` e verifique a fragmentação e a perda de aproximadamente 2 s na emenda.
 

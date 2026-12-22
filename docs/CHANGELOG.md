@@ -6,7 +6,10 @@ Datas no formato dia/mês/ano. As medições citadas estão nas [notas técnicas
 
 ### Após os testes com serviços externos e placa de vídeo
 
-- Aviso quando há voz sem texto correspondente. O Whisper Small pulava frases inteiras e o log terminava sem alerta. Depende da diarização local, então não vale para o GreenPT nem com a diarização desligada.
+- Aviso quando há voz sem texto correspondente. O Whisper Small pulava frases inteiras e o log terminava sem alerta. Depende da diarização ligada.
+- Com diarização local, a cobertura de tempo considera só os trechos com voz. No OpenRouter, as pausas entre falas geravam aviso sem faltar texto.
+- No GreenPT, os falantes passam a ser separados no dispositivo, com número de falantes opcional. O serviço juntava perguntas curtas à resposta vizinha. Os falantes dele ficam de reserva.
+- No OpenRouter, o pedido só aceita provedores que declaram não reter nem usar os dados.
 - O TAGARELA passa a começar em WASM (CPU) quando é selecionado. Ao voltar para o Whisper, o backend anterior é restaurado.
 
 ### Correções após revisão

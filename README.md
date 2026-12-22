@@ -19,12 +19,12 @@ O D·Gravador é um projeto pessoal em desenvolvimento, distribuído sob licenç
 | Modo | Transcrição | Separação de falantes | Cobrança |
 |---|---|---|---|
 | **Local** (padrão) | Whisper Small por padrão ou TAGARELA v1 INT8 experimental para PT-BR. Usa CPU ou WebGPU. | pyannote + WeSpeaker no dispositivo | Grátis |
-| **GreenPT** | Green-S em português, espanhol, francês e italiano. Green-S Pro em inglês, alemão e no modo multilíngue. Na União Europeia. | GreenPT v2 | € 0,23/h com idioma escolhido ou € 0,28/h no modo multilíngue |
+| **GreenPT** | Green-S em português, espanhol, francês e italiano. Green-S Pro em inglês, alemão e no modo multilíngue. Na União Europeia. | pyannote + WeSpeaker no dispositivo, com o GreenPT v2 como reserva | € 0,23/h com idioma escolhido ou € 0,28/h no modo multilíngue |
 | **OpenRouter** | Whisper Large V3 Turbo via provedor externo. Reserve para material público sem dados pessoais. | pyannote + WeSpeaker no dispositivo, se ativado | [Tarifa do provedor](https://openrouter.ai/openai/whisper-large-v3-turbo) |
 
-Para usar um serviço externo, crie uma chave pessoal no [GreenPT](https://account.greenpt.ai/) ou [OpenRouter](https://openrouter.ai/settings/keys), cole no passo 2 e confirme o destino no passo 5. Não há troca automática de serviço. Desative a diarização no OpenRouter se o computador não comportar o pyannote.
+Para usar um serviço externo, crie uma chave pessoal no [GreenPT](https://account.greenpt.ai/) ou [OpenRouter](https://openrouter.ai/settings/keys), cole no passo 2 e confirme o destino no passo 5. Não há troca automática de serviço. Desative a diarização se o computador não comportar o pyannote. No OpenRouter, o pedido só aceita provedores que declaram não reter nem usar os dados, e falha se nenhum atender.
 
-Os modos externos enviam apenas o canal de áudio decodificado em WAV mono de 16 kHz, sem o nome original nem vídeo. O [GreenPT](https://docs.greenpt.ai/audio-prerecorded) recebe um único pedido para preservar a identidade dos falantes. Uma hora em WAV ocupa cerca de 115 MB. O [OpenRouter](https://openrouter.ai/blog/tutorials/transcription-on-openrouter/) recebe trechos consecutivos de até três minutos. Os tempos são ajustados para o arquivo inteiro. Se houver falha, trechos já processados podem ter sido cobrados.
+Os modos externos enviam apenas o canal de áudio decodificado em WAV mono de 16 kHz, sem o nome original nem vídeo. O [GreenPT](https://docs.greenpt.ai/audio-prerecorded) recebe um único pedido. Uma hora em WAV ocupa cerca de 115 MB. O [OpenRouter](https://openrouter.ai/blog/tutorials/transcription-on-openrouter/) recebe trechos consecutivos de até três minutos. Os tempos são ajustados para o arquivo inteiro. Se houver falha, trechos já processados podem ter sido cobrados.
 
 ## Modelos do modo Local
 
@@ -98,7 +98,7 @@ Clique em **Exportar para QualiLab** e importe o arquivo pela opção QDPX do Qu
 
 ## Diarização
 
-Nos modos **Local** e **OpenRouter**, a diarização opcional roda no dispositivo em três etapas.
+Em todos os modos, a diarização opcional roda no dispositivo em três etapas.
 
 1. **Detecção de fala** com `pyannote-segmentation-3.0` em janelas de 10 segundos, que é o tamanho em que o modelo foi treinado. As janelas se sobrepõem pela metade e a região comum é fundida pela média, então cada instante tem duas medições em vez de uma.
 2. **Identificação de voz** com `wespeaker-voxceleb-resnet34-LM`.
@@ -110,7 +110,7 @@ Em troca, os momentos de atropelo são ignorados no cálculo da voz, porque um r
 
 **Os rótulos de locutor valem só dentro de cada janela**, então o locutor 1 de uma pode ser o locutor 2 da seguinte. Antes de fundir, o app testa as 6 combinações possíveis e fica com a que casa melhor na sobreposição. Isso não é detalhe: num teste com resposta conhecida, desligar esse casamento fragmentou 2 trechos em 4 e **apagou quase 2 segundos de fala** na emenda entre janelas, porque a média misturou a voz de um com o silêncio do outro e caiu abaixo do limite de detecção.
 
-No **GreenPT**, o serviço retorna um identificador por palavra. O aplicativo agrupa as palavras em turnos e permite renomear os falantes.
+No **GreenPT**, o serviço também retorna um identificador de falante por palavra. O aplicativo só o usa se a separação no dispositivo falhar.
 
 **Informe o número de falantes se você souber.** Numa entrevista você sabe que são 2, e com isso o agrupamento é cortado exatamente nesse ponto em vez de adivinhado por limiar.
 

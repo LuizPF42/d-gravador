@@ -92,12 +92,12 @@ function mkProgress(canal) {
 const { loadDiarizer, diarize, buildTurns } =
   self.criarDiarizacao({ SR, lib, mkProgress, log, prog, fmt, yield_ });
 const { loadASR, localTranscribe, greenPT, openRouter, ApiError, loopScore, LOOP_MIN, dropLoops } =
-  self.criarTranscricao({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, memoria, buildTurns });
+  self.criarTranscricao({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, memoria });
 
 function friendly(e) {
   if (e instanceof ApiError) {
     if (e.status === 401 || e.status === 403) return `Chave recusada (${e.status}). Confira o token. ${e.message}`;
-    if (e.status === 404) return 'Modelo ou serviço de transcrição indisponível (404).';
+    if (e.status === 404) return 'Modelo ou serviço de transcrição indisponível (404). No OpenRouter, também pode ser falta de provedor sem retenção de dados.';
     if (e.status === 413) return `Arquivo grande demais para o provedor (413). ${e.message}`;
     if (e.status === 429) return `Limite de requisições ou quota esgotada (429). ${e.message}`;
     return e.message;
@@ -116,6 +116,20 @@ function friendly(e) {
   return e.stack || e.message;
 }
 
+// Junta trechos sobrepostos, para fala simultânea não contar duas vezes.
+function unirTrechos(trechos) {
+  const out = [];
+  for (const g of [...trechos].sort((a, b) => a.start - b.start)) {
+    const u = out.at(-1);
+    if (u && g.start <= u.end) u.end = Math.max(u.end, g.end);
+    else out.push({ start: g.start, end: g.end });
+  }
+  return out;
+}
+// Tempo em comum entre duas listas já unidas.
+const tempoComum = (as, bs) => as.reduce((s, a) => s + bs.reduce((t, b) =>
+  t + Math.max(0, Math.min(a.end, b.end) - Math.max(a.start, b.start)), 0), 0);
+
 // O modelo pode pular uma frase inteira e entregar texto e palavras coerentes entre si,
 // e aí a cobertura por palavras dá 100%. A diarização ouviu o áudio por conta própria:
 // voz detectada por vários segundos sem nenhuma palavra começando é fala omitida.
@@ -124,17 +138,12 @@ const FALA_MUDA_S = 1.8;
 function falaSemPalavras(words, segments, duration) {
   // Itens com várias palavras são segmentos, e o começo deles não diz onde cada uma está.
   if (!words?.length || !segments?.length || words.some(w => /\S\s+\S/.test(w.text))) return [];
-  const voz = [];
-  for (const g of [...segments].sort((a, b) => a.start - b.start)) {
-    const u = voz.at(-1);
-    if (u && g.start <= u.end) u.end = Math.max(u.end, g.end);
-    else voz.push({ start: g.start, end: g.end });
-  }
+  const voz = unirTrechos(segments);
   const inicios = words.map(w => w.timestamp?.[0]).filter(t => t != null).sort((a, b) => a - b);
   const marcos = [0, ...inicios, duration], achados = [];
   for (let i = 1; i < marcos.length; i++) {
     const [a, b] = [marcos[i - 1], marcos[i]];
-    const fala = voz.reduce((s, v) => s + Math.max(0, Math.min(b, v.end) - Math.max(a, v.start)), 0);
+    const fala = tempoComum(voz, [{ start: a, end: b }]);
     if (fala >= FALA_MUDA_S) achados.push({ start: a, end: b });
   }
   return achados;
@@ -146,8 +155,9 @@ async function run(c) {
   const t0 = performance.now(), duration = audio.length / SR;
   let tDiar = 0, tAsr = 0;
   try {
-    // O GreenPT devolve os falantes. Nos outros modos, o pyannote roda aqui.
-    const pDiar = (c.diar && c.engine !== 'greenpt')
+    // O pyannote roda aqui em todos os modos. O GreenPT também devolve falantes, mas juntou
+    // perguntas curtas à resposta vizinha (7 turnos em vez de 10), então os dele são reserva.
+    const pDiar = c.diar
       ? (async () => { await loadDiarizer(); const t = performance.now();
           const s = await diarize(audio, c.nspk, envio.signal); tDiar = (performance.now() - t) / 1000; return s; })()
       : Promise.resolve(null);
@@ -172,21 +182,23 @@ async function run(c) {
     if (asrResult.status === 'rejected') throw asrResult.reason;
     // Texto pronto não se joga fora: pode ter custado uma hora de máquina ou dinheiro.
     if (diarResult.status === 'rejected')
-      log('A separação de falantes falhou e a transcrição foi mantida sem falantes. ' + friendly(diarResult.reason), 'err');
+      log((c.engine === 'greenpt'
+        ? 'A separação de falantes neste dispositivo falhou e foram usados os falantes do GreenPT. '
+        : 'A separação de falantes falhou e a transcrição foi mantida sem falantes. ') + friendly(diarResult.reason), 'err');
     const segments = diarResult.value ?? null, res = asrResult.value;
 
     let turns, texto = res.text;
-    if (c.engine === 'greenpt') {
-      turns = res.turns;
-      if (!turns.length) log('Nenhuma fala identificada.', 'warn');
-      else if (c.diar && turns.every(t => t.speaker == null))
-        log('O GreenPT não identificou falantes neste áudio.', 'warn');
+    if (c.engine === 'greenpt' && !res.text.trim()) {
+      turns = [];
+      log('Nenhuma fala identificada.', 'warn');
     } else if (res.words?.length) {
       const limpo = c.engine === 'local' && !c.tagarela ? dropLoops(res.words) : res.words;
       if (limpo.length < res.words.length)
         log(`${res.words.length - limpo.length} palavras removidas por repetição degenerada do modelo.`, 'warn');
       turns = buildTurns(limpo, segments);
       texto = limpo.map(w => w.text).join('').trim() || texto;
+      if (c.engine === 'greenpt' && c.diar && turns.every(t => t.speaker == null))
+        log('Não foi possível identificar os falantes deste áudio.', 'warn');
     } else {
       turns = [{ speaker: null, start: 0, end: duration, text: (res.text ?? '').trim() }];
       if (segments) log('Não há marcações de tempo para separar as falas.', 'warn');
@@ -214,15 +226,26 @@ async function run(c) {
       log(`O modelo transcreveu ${nTexto} palavras, mas só ${nChunks} vieram com marcação de tempo: ` +
           `${nTexto - nChunks} não entraram nos turnos. Isso é texto perdido, não silêncio.`, 'warn');
 
-    const coberto = turns.reduce((a, t) => a + Math.max(0, t.end - t.start), 0);
-    const cobTempo = duration > 0 ? Math.min(1, coberto / duration) : 1;
-    const cobertura = Math.min(cobPalavras, cobTempo);
+    // Com diarização local, só o tempo com voz entra na conta: pausa entre turnos não é
+    // buraco. No OpenRouter, que devolve tempos justos, as pausas sozinhas davam 84%.
+    // A folga absorve a diferença de borda entre a diarização e o transcritor.
+    const FOLGA_S = 0.25;
+    const voz = segments?.length ? unirTrechos(segments) : null;
+    const base = voz ?? [{ start: 0, end: duration }];
+    const total = base.reduce((s, v) => s + v.end - v.start, 0);
+    const coberto = tempoComum(base, unirTrechos(!voz ? turns :
+      turns.map(t => ({ start: t.start - FOLGA_S, end: t.end + FOLGA_S }))));
+    const cobTempo = total > 0 ? Math.min(1, coberto / total) : 1;
     if (cobTempo < 0.9)
-      log(`Cobertura de tempo de ${(cobTempo * 100).toFixed(0)}%: ${fmtDur(duration - coberto)} do áudio ficaram ` +
-          'sem turno nenhum. Pode ser silêncio, mas esta medida subestima a perda real em cerca de 3×, porque os ' +
+      log(`Cobertura de tempo de ${(cobTempo * 100).toFixed(0)}%: ${fmtDur(total - coberto)} ${voz ? 'de voz' : 'do áudio'} ficaram ` +
+          `sem turno nenhum. ${voz ? 'Esta' : 'Pode ser silêncio, mas esta'} medida ` +
+          'subestima a perda real em cerca de 3×, porque os ' +
           'turnos se esticam por cima dos buracos. Trate como piso e compare com outro modelo antes de confiar.', 'warn');
 
     const omitidos = falaSemPalavras(res.words, segments, duration);
+    // O turno se estica por cima da frase que falta, então a voz sem texto sai da cobertura.
+    const cobVoz = omitidos.length ? 1 - tempoComum(voz, omitidos) / total : 1;
+    const cobertura = Math.min(cobPalavras, cobTempo, cobVoz);
     if (omitidos.length)
       log(`Há voz sem texto correspondente em ${omitidos.map(o => `${fmt(o.start)}–${fmt(o.end)}`).join(', ')}. ` +
           'O modelo pode ter pulado frases. Ouça esses trechos e compare com outro modelo.', 'warn');
