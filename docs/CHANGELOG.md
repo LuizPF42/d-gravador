@@ -2,6 +2,10 @@
 
 Datas no formato dia/mês/ano. As medições citadas estão nas [notas técnicas](NOTAS-TECNICAS.md). O README reúne a origem das adaptações e os créditos. [Inspiração e agradecimentos](../README.md#inspiração-e-agradecimentos)
 
+## 22/12/2026
+
+- Palavras na troca de turno deixam de ir para o falante vizinho. Fora dos trechos de voz, vale a borda mais próxima, e não o centro. A primeira palavra de uma resposta, quando o serviço a adianta para antes da pausa, volta para quem responde. Vale para todos os modelos.
+
 ## 21/12/2026
 
 ### Após os testes com serviços externos e placa de vídeo

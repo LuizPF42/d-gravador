@@ -368,27 +368,46 @@ self.criarDiarizacao = ({ SR, lib, mkProgress, log, prog, fmt, yield_ }) => {
     return { ws, semTempo, foraDeOrdem };
   }
 
+  // Fora de todos os trechos, vale a BORDA mais próxima. Comparar com o centro mandava a
+  // última palavra de uma resposta longa para a pergunta curta seguinte: medido em
+  // 22/12/2026 com o GreenPT, "eletrônico." e "cuidadosa." trocaram de pessoa assim.
+  const FIM_FRASE = /[.?!…]["'”’»)\]]*$/;
+  const PAUSA_MIN = 0.3, PERTO_DO_FIM = 0.6;
+  function atribuirFalantes(ws, segments) {
+    const distancia = (g, t) => Math.max(g.start - t, t - g.end, 0);
+    for (const w of ws) {
+      const mid = w.e == null ? w.s : (w.s + w.e) / 2;
+      // Com a sobreposição recuperada, mais de um trecho pode conter a mesma palavra.
+      // O find() antigo pegava o primeiro na ordem do array, que é arbitrário; agora
+      // vence o locutor com maior probabilidade média no trecho.
+      const dentro = segments.filter(g => mid >= g.start && mid <= g.end);
+      w.seg = dentro.length
+        ? dentro.reduce((a, b) => (b.conf ?? 0) > (a.conf ?? 0) ? b : a)
+        : segments.reduce((a, b) => distancia(b, mid) < distancia(a, mid) ? b : a);
+      w.speaker = w.seg.label;
+    }
+    // O GreenPT adianta a primeira palavra da resposta para antes da pausa, e ela gruda na
+    // pergunta: "naquele período? Era" | "bem pesada". Se só uma palavra abre frase antes
+    // da troca, no fim do trecho e com pausa depois dele, ela é de quem fala em seguida.
+    // Sem pausa pode ser interrupção de verdade, e aí nada muda.
+    for (let i = 2; i < ws.length; i++) {
+      const [antes, w, prox] = [ws[i - 2], ws[i - 1], ws[i]];
+      if (w.speaker === prox.speaker || antes.speaker !== w.speaker) continue;
+      if (!FIM_FRASE.test(antes.text.trim()) || FIM_FRASE.test(w.text.trim())) continue;
+      if (prox.seg.start - w.seg.end >= PAUSA_MIN && w.s >= w.seg.end - PERTO_DO_FIM) w.speaker = prox.speaker;
+    }
+  }
+
   function buildTurns(words, segments) {
     const { ws, semTempo, foraDeOrdem } = preencherTempos(words);
     if (semTempo) log(`${semTempo} palavras vieram sem marcação de tempo do modelo e foram posicionadas por ` +
       'interpolação. Se forem muitas, os tempos dessas partes são aproximados.', 'warn');
     if (foraDeOrdem) log(`${foraDeOrdem} palavras vieram com o tempo fora de ordem e foram realinhadas. ` +
       'É sinal de que o modelo se perdeu nessas janelas: confira o texto dessa região com atenção.', 'warn');
+    if (segments?.length) atribuirFalantes(ws, segments);
     const turns = [];
     for (const w of ws) {
-      const s = w.s, e = w.e;
-      const mid = e == null ? s : (s + e) / 2;
-      let spk = w.speaker ?? null;
-      if (segments?.length) {
-        // Com a sobreposição recuperada, mais de um trecho pode conter a mesma palavra.
-        // O find() antigo pegava o primeiro na ordem do array, que é arbitrário; agora
-        // vence o locutor com maior probabilidade média no trecho.
-        const dentro = segments.filter(g => mid >= g.start && mid <= g.end);
-        const seg = dentro.length
-          ? dentro.reduce((a, b) => (b.conf ?? 0) > (a.conf ?? 0) ? b : a)
-          : segments.reduce((a, b) => Math.abs((b.start + b.end) / 2 - mid) < Math.abs((a.start + a.end) / 2 - mid) ? b : a);
-        spk = seg.label;
-      }
+      const s = w.s, e = w.e, spk = w.speaker ?? null;
       const last = turns.at(-1);
       const gap = last ? s - last.end : 0, len = last ? s - last.start : 0;
       if (last && last.speaker === spk && gap < 1.2 && len < 45 && !(len > 25 && gap > 0.4)) {
