@@ -55,7 +55,7 @@ const LS = 'webgpu-transcribe.settings.v2';
 const TAGARELA = 'alefiury/parakeet-tdt-0.6b-v3-ptBR-TAGARELA-onnx';
 const WHISPER_SMALL = 'onnx-community/whisper-small_timestamped';
 const DEFAULTS = {
-  engine: 'local', model: WHISPER_SMALL, device: 'webgpu',
+  engine: 'local', model: WHISPER_SMALL, device: 'wasm',
   lang: 'pt', diar: true, nspk: 0, dec: 'auto',
 };
 let saved = {};
@@ -64,7 +64,6 @@ try { saved = JSON.parse(localStorage.getItem(LS) ?? '{}') || {}; } catch {}
 const S = { ...DEFAULTS };
 for (const k of ['model', 'device', 'lang', 'diar', 'nspk', 'dec'])
   if (Object.hasOwn(saved, k)) S[k] = saved[k];
-const primeiraVisita = !Object.keys(saved).length;
 saved = null;
 // Armazenamento cheio ou bloqueado não pode derrubar nada: o histórico é gravado na
 // chegada do resultado, e uma exceção ali fazia a transcrição pronta não aparecer.
@@ -134,7 +133,7 @@ function cfg() {                                   // tudo que o worker precisa,
 
 // ---- navegação do wizard ----------------------------------------------------
 const TITULOS = ['Modo', 'Configurações', 'Arquivos', 'Estimativa', 'Confirmação'];
-let passo = 1, avisouTurbo = false;
+let passo = 1, avisouTurbo = false, avisouMedium = false;
 function renderSteps() {
   $('steps').innerHTML = TITULOS.map((t, i) => {
     const n = i + 1, cls = n === passo ? 'on' : n < passo ? 'done' : '';
@@ -155,6 +154,13 @@ function irPara(n) {
 function podeAvancar(de) {
   if (de === 2) {
     const c = cfg();
+    // O medium apaga blocos inteiros e o texto continua parecendo correto. Avisa uma vez e deixa passar.
+    if (c.engine === 'local' && /whisper-medium/.test(c.model) && !avisouMedium) {
+      avisouMedium = true;
+      return aviso('Aviso: o whisper-medium pode perder blocos inteiros de texto sem deixar sinal na leitura. ' +
+        'No teste contra gabarito ele entregou 65% das palavras, e o small entregou todas.\n\n' +
+        'Prefira o small. Para usar o medium mesmo assim, clique em Continuar de novo.', $('model'));
+    }
     // Configuração nova sem teste local, e na CPU segue travando: avisa uma vez e deixa passar.
     if (c.engine === 'local' && /large-v3-turbo/.test(c.model) && !avisouTurbo) {
       avisouTurbo = true;
@@ -273,21 +279,21 @@ async function lerSpecs() {
   specsLidos = true;
 }
 
-// As regras vêm das medições registradas em docs/NOTAS-TECNICAS.md: small
-// como padrão em GPU porque foi o melhor contra gabarito; o medium nunca é
-// sugerido porque perde blocos de texto; o turbo só aparece como experimento
-// quando a placa declara shader-f16, que o par fp16+fp16 dele exige.
+// As regras vêm das medições registradas em docs/NOTAS-TECNICAS.md: WASM mesmo com
+// placa, porque em áudio limpo o small pulou frases em WebGPU e não pulou na CPU; o
+// medium nunca é sugerido porque perde blocos de texto; o turbo só aparece como
+// experimento quando a placa declara shader-f16, que o par fp16+fp16 dele exige.
 function sugerirCfg() {
   const semGpu = !SPECS.gpu || SPECS.fallback;
   const s = {
-    device: semGpu ? 'wasm' : 'webgpu',
-    model: semGpu ? 'onnx-community/whisper-base_timestamped' : 'onnx-community/whisper-small_timestamped',
+    device: 'wasm',
+    model: semGpu ? 'onnx-community/whisper-base_timestamped' : WHISPER_SMALL,
     notas: [],
   };
   if (!SPECS.gpu) s.notas.push('Sem WebGPU a transcrição roda na CPU, então modelo pequeno.');
   else if (SPECS.fallback) s.notas.push('O WebGPU daqui é emulado em software, mais lento que a própria CPU, então vale o mesmo que não ter placa: modelo pequeno em WASM.');
   else {
-    s.notas.push('O small é o melhor equilíbrio medido: quase a velocidade do base com muito menos erro.');
+    s.notas.push('Nos testes com áudio limpo, o small pulou frases inteiras na placa de vídeo e não pulou na CPU. A placa costuma ser mais rápida. Com ruído ou falas sobrepostas, os dois perderam trechos.');
     if (SPECS.f16) s.notas.push('A placa declara fp16, então o large-v3-turbo (1,6 GB) é um experimento possível' +
       (SPECS.ram != null && SPECS.ram < 8 ? ', mas com pouca memória o carregamento pode falhar.' : '.'));
     else s.notas.push('A placa não declara fp16 (shader-f16), e sem isso o large-v3-turbo não deve funcionar: fique no small.');
@@ -323,19 +329,12 @@ $('aplicarSug').addEventListener('click', () => {
 (async () => {
   await lerSpecs();
   const cai = msg => {
-    $('h-gpu').innerHTML = `<span class="warn">${msg}</span> A transcrição vai rodar em WASM (CPU), bem mais devagar.`;
+    $('h-gpu').innerHTML = `<span class="warn">${msg}</span> A transcrição vai rodar em WASM (CPU).`;
     $('device').querySelector('option[value=webgpu]').disabled = true;
     if (S.device === 'webgpu') { S.device = 'wasm'; $('device').value = 'wasm'; save(); }
   };
   if (!SPECS.gpu) cai(navigator.gpu ? 'WebGPU sem adaptador de vídeo.' : 'WebGPU indisponível neste navegador.');
   else if (SPECS.fallback) cai('WebGPU presente, mas emulado em software, sem placa de vídeo utilizável.');
-  // Primeira visita, sem escolha salva: aplica a sugestão em silêncio, porque o
-  // padrão de fábrica existe para máquina desconhecida e a detecção conhece esta.
-  // Quem já mexeu em qualquer configuração nunca é sobrescrito.
-  if (primeiraVisita) {
-    S.device = sugerirCfg().device;
-    save(); syncCfg();
-  }
   renderSugestao();
 })();
 

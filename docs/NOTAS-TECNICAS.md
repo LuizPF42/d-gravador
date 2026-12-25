@@ -10,7 +10,7 @@ O motor `local` está **verificado funcionando** depois do corte: execução com
 Aberto, em ordem de valor:
 
 1. ~~Comparar small e turbo~~ — feito em 09/08/2026. O **turbo travou** no teste: exige encoder fp32 de 2,4 GB, baixa tudo e congela na criação da sessão, com 2,7 GB residentes e CPU parada em 5s por mais de dois minutos. Continua na lista, com aviso, porque o limite é entre 1,6 GB (medium, que carrega) e 2,7 GB, e vale a pessoa tentar na própria máquina. O **small é o teto prático e deve ser o padrão de uso**: medido na RTX 3060, 2,1× tempo real contra 2,2× do base, isto é, mesma velocidade com qualidade melhor. **Atualização em 30/08/2026**: o turbo em WebGPU passou a carregar **encoder fp16 + decoder fp16** (1,27 GB + 344 MB, contra os 2,7 GB do fp32 que estouravam a montagem da sessão), com a biblioteca subida de 3.7.6 para **3.8.1**. A combinação vem de reprodução do próprio repositório `whisper-large-v3-turbo_timestamped` funcionando com transcrição e timestamps corretos em WebGPU (transformers.js#1590) — o teste local de fp16 que falhou era em whisper-base e com decoder q4, condição diferente. **Ainda não foi validado nesta máquina**; o aviso do passo 2 diz isso. Na CPU (WASM) o turbo segue fp32 e segue travando.
-2. ~~medium com timestamps errados~~ — confirmado, mitigado e **medido contra gabarito** em 09/08/2026. O medium devolve timestamp degenerado em algumas janelas e o `buildTurns` **descartava** essas palavras: numa reunião de 38 min isso apagou 322s, 22% do áudio, em 15 lacunas, com frases cortadas no meio da palavra e turnos de duração zero em múltiplos de 20s, que é o passo da janela. Agora `preencherTempos()` interpola em vez de descartar. **A dúvida que estava aberta foi respondida: a interpolação NÃO recupera o texto.** Num clipe de 2 min com verdade conhecida o medium entregou 190 das 293 palavras, 65%, com um bloco contíguo de **55 palavras** desaparecido — os tempos foram preenchidos e a linha do tempo ficou contínua e plausível, mas as palavras não voltaram porque nunca chegaram em `out.chunks`. Isso agora é medido sozinho a cada execução, ver cobertura em duas checagens. **Consequência prática: o medium não deve ser usado**, e cabe um aviso duro no seletor ou a remoção dele da lista.
+2. ~~medium com timestamps errados~~ — confirmado, mitigado e **medido contra gabarito** em 09/08/2026. O medium devolve timestamp degenerado em algumas janelas e o `buildTurns` **descartava** essas palavras: numa reunião de 38 min isso apagou 322s, 22% do áudio, em 15 lacunas, com frases cortadas no meio da palavra e turnos de duração zero em múltiplos de 20s, que é o passo da janela. Agora `preencherTempos()` interpola em vez de descartar. **A dúvida que estava aberta foi respondida: a interpolação NÃO recupera o texto.** Num clipe de 2 min com verdade conhecida o medium entregou 190 das 293 palavras, 65%, com um bloco contíguo de **55 palavras** desaparecido — os tempos foram preenchidos e a linha do tempo ficou contínua e plausível, mas as palavras não voltaram porque nunca chegaram em `out.chunks`. Isso agora é medido sozinho a cada execução, ver cobertura em duas checagens. **Consequência prática: o medium não deve ser usado**, e desde 25/12/2026 o seletor diz isso e o passo 2 avisa antes de continuar.
 
 3. ~~Replicate aceita chamada de navegador?~~ — **respondido em 10/08/2026: não.** Sondagem de preflight em `api.replicate.com/v1/predictions` devolve `200` com **nenhum** cabeçalho `access-control-*`, com origem `null` e com `http://localhost:8099`. Não é lista fechada, é ausência total, então nenhuma origem funciona e hospedar a página em domínio próprio não resolve. Só um proxy resolveria. O motor foi removido junto com os outros.
 5. **Caractere quebrado ocasional** (`er�ança`): um multibyte partido entre dois tokens no timestamp por palavra. Um caso em 4911 palavras. Sem correção limpa conhecida.
@@ -66,7 +66,7 @@ Três motores
 - **Número de falantes informado é o caminho bom.** Numa entrevista o pesquisador sabe quantas pessoas falam, e aí o corte é determinístico: o app procura no dendrograma o ponto com exatamente K grupos **grandes** (≥ `min_cluster_size`). Contar grupos grandes, e não grupos vivos, é o que impede um punhado de outliers de ocupar o lugar de um locutor — cortar em "K clusters vivos" devolvia `[395,153,6]` onde o certo era `[244,157,153]`. O automático existe como reserva e é um chute por limiar.
 
 - **Densidade de embedding é o que faz a clusterização funcionar**, mais do que qualquer limiar. Com um embedding por trecho de fala (0,15/s) nenhum `min_cluster_size` acerta os casos de teste; com janela deslizante de 2s (0,46/s) todos acertam. Foi o erro de origem: eu compensava a densidade baixa com heurísticas inventadas que só funcionavam nos casos fáceis.
-- Trechos curtos demais para embedding herdam o locutor do vizinho mais próximo no tempo.
+- Trechos com menos de 0,7 s não entram no agrupamento. De 0,3 s para cima, cada um vai para o centro de voz mais parecido. Só abaixo de 0,3 s o trecho herda o locutor do vizinho mais próximo no tempo. A medição está em "Serviços externos e WebGPU medidos em 21/12/2026".
 - `yield_()` a cada poucas janelas cede o event loop do worker, para as mensagens de progresso saírem e a etapa paralela ganhar vez.
 
 Validado num áudio real de reunião de 37,5 min: 2 locutores em 44%/40%, igual em automático e com `nspk=2`.
@@ -181,13 +181,13 @@ Três coisas separadas, todas medidas:
 - **A última janela alucina.** Quando o áudio acaba no meio de uma janela, o resto vai preenchido com silêncio e o Whisper entra em loop. Medido: cortar o áudio em 600s produziu `"os eua"` 108 vezes seguidas; deixando seguir até 700s, 5 ocorrências legítimas. `dropLoops()` remove essas repetições no nível de palavra antes de montar os turnos, guardando duas ocorrências e registrando quantas removeu.
 - **Detectar loop por frequência global não funciona.** Num trecho real de 10 min, `"que a gente tem"` aparece 3 vezes espalhadas, que é fala normal. O que caracteriza loop é repetição **consecutiva**, então `loopScore()` mede a maior sequência de n-gramas repetidos em fila (limiar `LOOP_MIN = 8`).
 
-`q8` aponta para `decoder_model_merged_quantized.onnx`, que **falha ao carregar** nesses repositórios. Use `int8`, que é a mesma quantização em outro arquivo. A precisão do decoder é configurável, com `fp32` como saída quando o texto sai repetitivo.
+`q8` aponta para `decoder_model_merged_quantized.onnx`, que **falha ao carregar** nesses repositórios. Use `int8`, que é a mesma quantização em outro arquivo. A precisão do decoder é configurável, mas `fp32` não é saída para texto repetitivo: ele também pula frases inteiras. Ver as medições de 25/12/2026.
 
 Não foi possível testar WebGPU fora do navegador, então não se sabe se `q4` na GPU degenera onde `q4` na CPU não degenera.
 
 ## Outras decisões que não são óbvias
 
-- **Encoder fp32, decoder q4 (WebGPU) / q8 (WASM)** — estabilidade numérica no encoder, memória e velocidade no decoder.
+- **Encoder fp32, decoder q4 (WebGPU) / int8 (WASM)** — estabilidade numérica no encoder, memória e velocidade no decoder.
 - **Barra de download agrega todos os arquivos em voo** num `Map` (`onProgress`), senão cada arquivo sobrescreve o anterior e a barra pula de 90% para 0%.
 - **Progresso da transcrição local** ancorado em `on_finalize`. O avanço real da janela é `chunk − 2×stride` = 20s, porque o stride escalar vale dos dois lados. Com `return_timestamps:'word'` o modelo não emite tokens de timestamp, então `on_chunk_start` nunca dispara.
 - **Timestamp fora de ordem é tão danoso quanto ausente**, e escapava porque `preencherTempos()` só olhava `null`. O whisper-base devolveu uma palavra em 50,0s seguida de outra em 40,0s, e os turnos saíram com a linha do tempo **andando para trás**, o que corrompe toda exportação. Por isso existe a passada de monotonicidade no fim de `preencherTempos()` e o `Math.max` no `last.end` de `buildTurns()`. Não remova achando redundante: o realinhamento também é avisado, porque tempo embaralhado é sintoma de o modelo ter se perdido naquela janela, e o texto de lá merece desconfiança.
@@ -202,7 +202,7 @@ Não foi possível testar WebGPU fora do navegador, então não se sabe se `q4` 
 - As preferências v2 são filtradas na leitura. Nunca salvar a chave de API.
 - **Concorrência**: flag `running` guarda `decode`, `loadUrl` e o botão de execução; iniciar com gravação em curso é recusado.
 - `log()` faz `append` de nó, nunca `innerHTML +=`, porque `#log` é live region.
-- **Detecção de hardware e sugestão de configuração** (passo 2, desde 30/08/2026): `lerSpecs()` lê o adapter WebGPU (`shader-f16`, `isFallbackAdapter`, vendor), `deviceMemory`, núcleos e cota de cache, tudo local. `sugerirCfg()` só codifica as medições deste arquivo: small como padrão em GPU, base em WASM, medium nunca, turbo mencionado como experimento apenas quando a placa declara `shader-f16` (que o par fp16+fp16 exige). Na primeira visita, sem estado salvo, a sugestão é aplicada sozinha; depois disso só pelo botão, escolha da pessoa nunca é sobrescrita. `isFallbackAdapter` é tratado como "sem GPU" e também desabilita a opção WebGPU, porque SwiftShader é mais lento que o WASM. Sinal ausente (Firefox e Safari não têm `deviceMemory`) vira "desconhecido" com sugestão conservadora, nunca erro. Smoke test em Chromium headless (sem GPU) passou: detecção, auto-aplicação na primeira visita e o ciclo do botão.
+- **Detecção de hardware e sugestão de configuração** (passo 2, desde 30/08/2026): `lerSpecs()` lê o adapter WebGPU (`shader-f16`, `isFallbackAdapter`, vendor), `deviceMemory`, núcleos e cota de cache, tudo local. `sugerirCfg()` só codifica as medições deste arquivo: small em WASM quando há placa, base em WASM quando não há, medium nunca, turbo mencionado como experimento apenas quando a placa declara `shader-f16` (que o par fp16+fp16 exige). O padrão de fábrica é o small em WASM. A sugestão só muda algo pelo botão, e a escolha da pessoa nunca é sobrescrita. `isFallbackAdapter` é tratado como "sem GPU" e também desabilita a opção WebGPU, porque SwiftShader é mais lento que o WASM. Sinal ausente (Firefox e Safari não têm `deviceMemory`) vira "desconhecido" com sugestão conservadora, nunca erro. Conferido em 25/12/2026 no Chrome com a Iris Xe e com o WebGPU desligado: padrão da primeira visita, configuração salva em WebGPU preservada e o ciclo do botão.
 
 ## Parakeet como motor rápido: o que já foi investigado (09/08/2026)
 
@@ -232,7 +232,7 @@ Laptop com Iris Xe, Chrome, `servir.py`. Entrevista sintética de 63,3 s com as 
 | GreenPT green-s | | | 0,6%, 4 s | 7 |
 | OpenRouter large-v3-turbo | | | 0,6%, 13 s | 10 |
 
-- **O Small pula frases inteiras, e isso acompanha a precisão do decoder, não o backend.** q4 e fp32 erram igual em WebGPU e em WASM. O int8 acertou aqui, mas um áudio só não prova que ele seja seguro.
+- **O Small pula frases inteiras, e isso acompanha a precisão do decoder, não o backend.** q4 e fp32 erram igual em WebGPU e em WASM. O int8 acertou aqui, mas um áudio só não prova que ele seja seguro. A repetição com mais áudios está na seção seguinte.
 - **A cobertura não via a perda**, porque a frase falta tanto em `out.text` quanto em `out.chunks`. `falaSemPalavras()` compara com a diarização, que ouviu o áudio por conta própria: soma a voz entre o começo de uma palavra e o da seguinte. O maior vão foi 0,92 s nas execuções sem erro e 2,0, 3,4 e 8,5 s onde faltou frase. O limiar de 1,8 s vem de um único áudio sintético, e hesitação longa em gravação real pode dar alarme falso.
 - **O encoder INT8 do TAGARELA roda em WebGPU**, apesar de o `getParakeetModel` do parakeet.js forçar fp32 nesse caso. O app usa `fromUrls`, que não passa por essa troca. Na Iris Xe não houve ganho. Falta medir em placa dedicada.
 - **GreenPT**: aceita chamada do navegador e devolve 2 falantes e pontuação, mas atribuiu 23 das 160 palavras ao falante errado, juntando perguntas e respostas curtas. Por isso a diarização local passou a valer também nesse modo.
@@ -248,9 +248,25 @@ Laptop com Iris Xe, Chrome, `servir.py`. Entrevista sintética de 63,3 s com as 
 
 - **Trecho curto é comparado, não herdado.** Com menos de 0,7 s não entra no agrupamento, mas de 0,3 s para cima vai para o centro de voz mais parecido, com 0,1 s de folga de cada lado. Dos 11 trechos curtos desse áudio, herdar o vizinho acertava 4 e a comparação acerta 10, contando a regra de que o trecho coberto por outro inteiro é de outra pessoa. Com as palavras do gabarito, os erros de falante caem de 46 para 42 em 577, e as três respostas curtas do bloco de perguntas rápidas ficam certas. Limites que continuam: vozes parecidas em troca rápida caem num trecho só, e palavra em fala sobreposta vai para o trecho de maior probabilidade.
 
+## Backend do Small medido em 25/12/2026
+
+Laptop com Iris Xe, Chrome, `servir.py`, diarização desligada, encoder fp32. Quatro áudios sintéticos limpos, somando 674 palavras (dois com o roteiro de 21/12/2026 em gravações diferentes e dois com roteiros novos), e o áudio difícil de 22/12/2026, com 578. Números normalizados por extenso nos dois lados.
+
+| Modelo | Backend | Decoder | Limpos: erro | Limpos: faltaram | Difícil: erro | Difícil: faltaram |
+|---|---|---|---|---|---|---|
+| Small | WASM | int8 (padrão) | 0,4% | 0 | 26,5% | 138 |
+| Small | WebGPU | q4 (padrão) | 8,8% | 51 | 25,3% | 130 |
+| Small | WebGPU | fp32 | 9,1% | 56 | 27,2% | 146 |
+| Base | WASM | int8 (padrão) | 3,3% | 1 | 56,2% | 310 |
+
+- **O padrão do Small passou a ser WASM, mesmo com placa.** Em áudio limpo, q4 pulou frases em três dos quatro áudios e fp32 em dois. O int8 não pulou em nenhum. O áudio original de 21/12 foi repetido e deu os mesmos 11,8%, 16,8% e 0,0%.
+- **O fp32 deixou de ser recomendado contra repetição.** Ele perde blocos tanto quanto o q4. Nenhum loop apareceu nesses áudios, então o efeito dele sobre repetição não foi medido.
+- **O int8 na CPU não resolve áudio ruim.** No difícil, os três perderam quase os mesmos blocos, o maior com 59 palavras seguidas. A causa não é só a precisão do decoder e continua sem investigação.
+- **Velocidade:** com uma fila na placa e outra na CPU ao mesmo tempo, o Small ficou entre 0,9× e 1,1× em WebGPU e entre 0,6× e 1,1× em WASM, sem contar as execuções que incluíram download. Serve de ordem de grandeza, não de comparação fina.
+
 ## Não verificado
 
-Áudio longo nos dois serviços externos e o aviso de voz sem texto em gravação real.
+Áudio longo nos dois serviços externos e o aviso de voz sem texto em gravação real. O Small em WASM contra WebGPU numa placa dedicada, com os áudios de 25/12/2026.
 
 ## Convenções
 

@@ -254,7 +254,7 @@ async function run(c) {
     if (l && l.r >= LOOP_MIN)
       log(`Atenção: a transcrição repetiu "${l.expr}" ${l.r} vezes seguidas, o que indica loop do modelo.` +
            (c.tagarela ? ' Compare este trecho com Whisper Small.' : c.engine === 'local'
-            ? ' Em configurações avançadas, troque a precisão do decoder para fp32, ou use um modelo maior.'
+            ? (c.device === 'webgpu' ? ' Tente de novo com o backend WASM (CPU).' : ' Compare este trecho com outro modelo.')
             : ' Tente outro modelo no provedor.'), 'warn');
 
     post({ t: 'ok', turns, texto, duration, secs: (performance.now() - t0) / 1000, tDiar, tAsr, cobertura });

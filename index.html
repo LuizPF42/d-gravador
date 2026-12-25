@@ -75,7 +75,7 @@
           <option value="onnx-community/whisper-base_timestamped">whisper-base — equilíbrio</option>
           <option value="onnx-community/whisper-small_timestamped">Whisper Small (padrão)</option>
           <option value="alefiury/parakeet-tdt-0.6b-v3-ptBR-TAGARELA-onnx">TAGARELA v1 INT8 — experimental (PT-BR)</option>
-          <option value="onnx-community/whisper-medium_timestamped">whisper-medium — qualidade acima do small</option>
+          <option value="onnx-community/whisper-medium_timestamped">whisper-medium — não recomendado, perde trechos do texto</option>
           <option value="onnx-community/whisper-large-v3-turbo_timestamped">large-v3-turbo — qualidade máxima, ainda sem teste local</option>
         </select>
         <p class="help" id="h-tagarela" hidden>Especializado em português brasileiro. O processamento é local, com um download inicial de cerca de 673 MB para a transcrição. Comece com WASM (CPU) e confira o resultado em gravações longas. <a href="https://huggingface.co/alefiury/parakeet-tdt-0.6b-v3-ptBR-TAGARELA-onnx" target="_blank" rel="noreferrer">Modelo e licença CC BY 4.0</a></p>
@@ -86,7 +86,7 @@
       <div class="field" id="f-device">
         <label class="top" for="device">Backend</label>
         <select id="device"><option value="webgpu">WebGPU (placa de vídeo)</option><option value="wasm">WASM (CPU)</option></select>
-        <p class="help" id="h-gpu">WebGPU usa a placa de vídeo e é várias vezes mais rápido. WASM roda na CPU e serve de reserva.</p>
+        <p class="help" id="h-gpu">WASM roda na CPU e é o padrão. WebGPU usa a placa de vídeo e costuma ser mais rápido, mas o small pulou frases inteiras nele em testes com áudio limpo.</p>
       </div>
 
       <div class="field" id="f-sugestao" hidden>
@@ -122,11 +122,11 @@
           <label class="top" for="dec">Precisão do decoder</label>
           <select id="dec">
             <option value="auto">Automática (q4 no WebGPU, int8 na CPU) — mais rápida</option>
-            <option value="fp32">fp32 — sem quantização, mais lenta e mais segura</option>
-            <option value="int8">int8</option>
+            <option value="fp32">fp32 — sem quantização, pode pular frases</option>
+            <option value="int8">int8 — só na CPU (WASM)</option>
             <option value="q4">q4</option>
           </select>
-          <p class="help">A quantização reduz memória e acelera a geração, mas em modelo pequeno pode degradar o texto e fazer o Whisper entrar em loop, repetindo a mesma expressão. <b>Se a transcrição sair repetitiva, troque para fp32.</b> No large-v3-turbo em WebGPU a automática vira fp16, que é o par testado com o encoder fp16 dele. Só afeta o modo Local.</p>
+          <p class="help">Mantenha a automática. Nos testes com o small, fp32 e q4 pularam frases inteiras em áudio limpo, e o int8 na CPU não pulou. <b>Se a transcrição sair repetitiva ou faltar texto, use o backend WASM (CPU)</b> e compare com outro modelo. No large-v3-turbo em WebGPU a automática vira fp16, que é o par testado com o encoder fp16 dele. Só afeta o modo Local.</p>
         </div>
 
       </details>

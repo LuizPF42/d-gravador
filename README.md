@@ -36,7 +36,7 @@ O modelo foi ajustado a partir do Parakeet TDT v3. O D·Gravador usa a versão O
 
 O primeiro uso baixa bibliotecas e modelos. O processamento local mantém a gravação no dispositivo. O navegador pode reaproveitar arquivos em cache nas próximas execuções.
 
-O app lê os recursos que o navegador disponibiliza e sugere uma configuração no passo 2. Na primeira visita, escolhe o backend compatível e mantém o Whisper Small. Você pode aplicar a sugestão de modelo manualmente.
+O app lê os recursos que o navegador disponibiliza e sugere uma configuração no passo 2. O padrão é o Whisper Small em WASM (CPU), mesmo com placa de vídeo. Em áudio limpo, o Small pulou frases inteiras em WebGPU e não pulou na CPU. A WebGPU costuma ser mais rápida e continua disponível. Quem já tinha escolhido um backend mantém a escolha e vê a sugestão no passo 2.
 
 | Modelo Whisper | Download em WebGPU | Velocidade medida (RTX 3060) |
 |---|---|---|
@@ -134,7 +134,7 @@ Os rótulos de LGPD representam a avaliação desta integração. Consulte o Com
 
 ## Se a transcrição sair repetitiva
 
-O Whisper às vezes entra em loop e repete a mesma expressão dezenas de vezes, principalmente na última janela do áudio, que vai quase toda preenchida com silêncio. O app remove essas repetições antes de montar o resultado e avisa quando isso acontece. Se ainda assim o texto sair repetitivo, vá em configurações avançadas e mude a **precisão do decoder** para `fp32`, ou use um modelo maior.
+O Whisper às vezes entra em loop e repete a mesma expressão dezenas de vezes, principalmente na última janela do áudio, que vai quase toda preenchida com silêncio. O app remove essas repetições antes de montar o resultado e avisa quando isso acontece. Se ainda assim o texto sair repetitivo, use o backend **WASM (CPU)** com a precisão automática e compare o trecho com outro modelo. Trocar a precisão para `fp32` não é uma saída segura, porque ela também pulou frases inteiras nos testes.
 
 O texto que aparece durante o processamento é apenas uma **prévia da janela corrente** e mostra repetição por natureza, porque inclui as sobreposições entre janelas que são descartadas na montagem final. Julgue o resultado pelo texto final, não pela prévia.
 
@@ -191,6 +191,7 @@ As mudanças estão no [histórico](docs/CHANGELOG.md). A arquitetura, as mediç
 
 - **A costura das janelas de diarização é recente e não foi validada em gravação real.** Ela foi testada com dados fabricados de resposta conhecida e num clipe sintético de 2 minutos, mas não nas reuniões reais de 38 minutos. O sinal a observar é o número de trechos e a atribuição de locutor em trecho de atropelo.
 - Os serviços externos dependem de saldo, conectividade, limites de tamanho e disponibilidade do provedor. Confirme os termos vigentes antes de enviar áudio.
+- **O Whisper Small pode omitir frases inteiras.** Num áudio sintético difícil, com ruído, eco e falas sobrepostas, ele perdeu cerca de um quarto das palavras, tanto na CPU quanto na placa de vídeo. Confira o texto com a gravação, sobretudo quando o log avisar de cobertura baixa ou de voz sem texto.
 - **YouTube não é suportado.** O YouTube não entrega áudio a páginas de navegador. Baixe com `yt-dlp -x "URL"` e carregue o arquivo.
 - A diarização automática se apoia num limiar de distância entre vozes, então um participante que fala muito pouco pode ser absorvido por outro. Sempre que souber o número de falantes, informe.
 - Um caractere multibyte ocasionalmente sai partido no timestamp por palavra (um caso em 4911 palavras). Sem correção limpa conhecida.

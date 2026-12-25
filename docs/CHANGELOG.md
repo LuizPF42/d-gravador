@@ -2,6 +2,12 @@
 
 Datas no formato dia/mês/ano. As medições citadas estão nas [notas técnicas](NOTAS-TECNICAS.md). O README reúne a origem das adaptações e os créditos. [Inspiração e agradecimentos](../README.md#inspiração-e-agradecimentos)
 
+## 25/12/2026
+
+- O Whisper Small passa a rodar em WASM (CPU) por padrão, mesmo com placa de vídeo. Em quatro áudios limpos, ele perdeu 51 de 674 palavras em WebGPU e nenhuma na CPU. Quem já tinha escolhido WebGPU mantém a escolha e vê a sugestão no passo 2.
+- O whisper-medium aparece como não recomendado, e o passo 2 avisa antes de continuar com ele. O seletor dizia que a qualidade era acima do Small.
+- A precisão `fp32` deixa de ser recomendada para texto repetitivo, porque também pulou frases inteiras. O `int8` é indicado só para a CPU.
+
 ## 22/12/2026
 
 - Respostas de uma palavra ("Não.", "Nunca.") passam a ser comparadas com a voz de cada pessoa. Antes, trechos com menos de 0,7 s herdavam o falante vizinho, que costuma ser quem perguntou.
