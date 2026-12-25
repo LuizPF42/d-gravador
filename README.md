@@ -44,13 +44,13 @@ O app lê os recursos que o navegador disponibiliza e sugere uma configuração 
 | base | 197 MB | 2,2× tempo real |
 | **small** | **559 MB** | **2,1× tempo real** |
 | medium | 1620 MB | 1,4× tempo real |
-| large-v3-turbo | 1614 MB | sem teste local ainda |
+| large-v3-turbo | 1614 MB | 0,3× em laptop com Iris Xe; sem medição na RTX 3060 |
 
 **Comece pelo small.** Ele roda praticamente na mesma velocidade do base e erra bem menos, porque o base é pequeno demais para ocupar a placa de vídeo. Medido contra gabarito num clipe sintético de 2 minutos: 2,05% de erro de palavra, cobertura de 100%, 16 de 16 turnos com o locutor correto.
 
 O **medium não deve ser usado**. Ele devolve timestamp degenerado em algumas janelas e perde blocos inteiros de texto: no mesmo gabarito entregou 65% das palavras, com um bloco contíguo de 55 palavras desaparecido. A linha do tempo sai contínua e plausível, o que torna a perda invisível para quem lê.
 
-O **large-v3-turbo passou a carregar em fp16** no WebGPU (encoder e decoder, 1,6 GB no total). Antes ele exigia o encoder fp32 de 2,4 GB, que estourava o teto de 4 GB do runtime de 32 bits: baixava os 2,7 GB e congelava na criação da sessão. A configuração nova foi demonstrada funcionando no projeto da biblioteca com este mesmo modelo, mas ainda não foi validada nesta máquina, e exige placa de vídeo com suporte a fp16. Na CPU (WASM) ele segue no encoder fp32 e segue travando.
+O **large-v3-turbo passou a carregar em fp16** no WebGPU (encoder e decoder, 1,6 GB no total). Antes ele exigia o encoder fp32 de 2,4 GB, que estourava o teto de 4 GB do runtime de 32 bits: baixava os 2,7 GB e congelava na criação da sessão. Num laptop com vídeo integrado, a configuração nova transcreveu o clipe de teste e entregou mais texto que o base na mesma máquina (288 palavras contra 233), mas a 0,3× tempo real, cerca de 3 minutos para cada minuto de áudio. Falta medir em placa dedicada. Ela exige placa de vídeo com suporte a fp16. Na CPU (WASM) ele segue no encoder fp32 e segue travando.
 
 Os tamanhos são grandes porque o encoder dos demais modelos precisa rodar em fp32. Testado numa RTX 3060 com whisper-base: toda quantização de encoder quebra a saída em WebGPU — fp16 devolve uma palavra, q4 entra em loop, int8 nem carrega. O turbo é a exceção descrita acima: lá o par usado é fp16+fp16.
 

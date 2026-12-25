@@ -8,6 +8,7 @@ Datas no formato dia/mês/ano. As medições citadas estão nas [notas técnicas
 - O Whisper Small passa a rodar em WASM (CPU) por padrão, mesmo com placa de vídeo. Em quatro áudios limpos, ele perdeu 51 de 674 palavras em WebGPU e nenhuma na CPU. Quem já tinha escolhido WebGPU mantém a escolha e vê a sugestão no passo 2.
 - O whisper-medium aparece como não recomendado, e o passo 2 avisa antes de continuar com ele. O seletor dizia que a qualidade era acima do Small.
 - A precisão `fp32` deixa de ser recomendada para texto repetitivo, porque também pulou frases inteiras. O `int8` é indicado só para a CPU.
+- A estimativa de tempo do large-v3-turbo cai de 1,0× para 0,4× do tempo real, e os textos dizem que ele é lento. O teste de 30/08/2026 em laptop com vídeo integrado, que tinha ficado fora da versão principal, deu 0,3×.
 
 ## 22/12/2026
 

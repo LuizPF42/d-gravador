@@ -100,7 +100,8 @@ const RATE_PADRAO = {
   'asr|onnx-community/whisper-base_timestamped|webgpu': 2.2,
   'asr|onnx-community/whisper-small_timestamped|webgpu': 2.1,
   'asr|onnx-community/whisper-medium_timestamped|webgpu': 1.2,
-  'asr|onnx-community/whisper-large-v3-turbo_timestamped|webgpu': 1.0,
+  // 0,3 medido em Iris Xe. 0,4 deixa margem para placa dedicada, que falta medir.
+  'asr|onnx-community/whisper-large-v3-turbo_timestamped|webgpu': 0.4,
   wasm: 0.25,
 };
 function learnRate(key, audioS, wallS) {
@@ -161,7 +162,7 @@ function podeAvancar(de) {
         'No teste contra gabarito ele entregou 65% das palavras, e o small entregou todas.\n\n' +
         'Prefira o small. Para usar o medium mesmo assim, clique em Continuar de novo.', $('model'));
     }
-    // Configuração nova sem teste local, e na CPU segue travando: avisa uma vez e deixa passar.
+    // Lento em WebGPU e travando na CPU: avisa uma vez e deixa passar.
     if (c.engine === 'local' && /large-v3-turbo/.test(c.model) && !avisouTurbo) {
       avisouTurbo = true;
       if (c.device === 'wasm') {
@@ -170,9 +171,9 @@ function podeAvancar(de) {
           'Em WebGPU ele agora carrega em fp16 (1,6 GB). Troque o backend, ou clique em Continuar de novo ' +
           'para tentar na CPU mesmo assim.', $('model'));
       }
-      return aviso('Aviso: o large-v3-turbo em WebGPU passou a usar encoder e decoder fp16 (1,6 GB de ' +
-        'download). A combinação foi demonstrada funcionando no projeto da biblioteca, mas ainda não foi ' +
-        'validada nesta máquina, e exige placa com suporte a fp16.\n\n' +
+      return aviso('Aviso: o large-v3-turbo em WebGPU baixa 1,6 GB, exige placa com suporte a fp16 e é lento. ' +
+        'Num laptop de vídeo integrado, levou cerca de 3 minutos para cada minuto de áudio. Em placa ' +
+        'dedicada deve ser mais rápido, mas isso ainda não foi medido.\n\n' +
         'Se o texto sair vazio ou degradado, volte para o small. Para continuar ' +
         'com o turbo, clique em Continuar de novo.', $('model'));
     }
@@ -294,8 +295,9 @@ function sugerirCfg() {
   else if (SPECS.fallback) s.notas.push('O WebGPU daqui é emulado em software, mais lento que a própria CPU, então vale o mesmo que não ter placa: modelo pequeno em WASM.');
   else {
     s.notas.push('Nos testes com áudio limpo, o small pulou frases inteiras na placa de vídeo e não pulou na CPU. A placa costuma ser mais rápida. Com ruído ou falas sobrepostas, os dois perderam trechos.');
-    if (SPECS.f16) s.notas.push('A placa declara fp16, então o large-v3-turbo (1,6 GB) é um experimento possível' +
-      (SPECS.ram != null && SPECS.ram < 8 ? ', mas com pouca memória o carregamento pode falhar.' : '.'));
+    if (SPECS.f16) s.notas.push('A placa declara fp16, então o large-v3-turbo (1,6 GB) é um experimento possível, ' +
+      'mas lento: cerca de 3 minutos para cada minuto de áudio em vídeo integrado.' +
+      (SPECS.ram != null && SPECS.ram < 8 ? ' Com pouca memória o carregamento pode falhar.' : ''));
     else s.notas.push('A placa não declara fp16 (shader-f16), e sem isso o large-v3-turbo não deve funcionar: fique no small.');
   }
   if (SPECS.ram != null && SPECS.ram <= 4) s.notas.push(`O navegador reporta ${SPECS.ram} GB de memória: feche abas pesadas durante a execução.`);

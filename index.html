@@ -76,11 +76,11 @@
           <option value="onnx-community/whisper-small_timestamped">Whisper Small (padrão)</option>
           <option value="alefiury/parakeet-tdt-0.6b-v3-ptBR-TAGARELA-onnx">TAGARELA v1 INT8 — experimental (PT-BR)</option>
           <option value="onnx-community/whisper-medium_timestamped">whisper-medium — não recomendado, perde trechos do texto</option>
-          <option value="onnx-community/whisper-large-v3-turbo_timestamped">large-v3-turbo — qualidade máxima, ainda sem teste local</option>
+          <option value="onnx-community/whisper-large-v3-turbo_timestamped">large-v3-turbo (experimental, bem mais lento)</option>
         </select>
         <p class="help" id="h-tagarela" hidden>Especializado em português brasileiro. O processamento é local, com um download inicial de cerca de 673 MB para a transcrição. Comece com WASM (CPU) e confira o resultado em gravações longas. <a href="https://huggingface.co/alefiury/parakeet-tdt-0.6b-v3-ptBR-TAGARELA-onnx" target="_blank" rel="noreferrer">Modelo e licença CC BY 4.0</a></p>
         <p class="help" id="h-whisper">Modelo pequeno erra bastante em nome próprio, sigla e jargão. <b>Prefira o small:</b> medido numa RTX 3060, ele roda a 2,1× tempo real contra 2,2× do base, ou seja, praticamente a mesma velocidade com qualidade melhor, porque o base é pequeno demais para ocupar a placa. O download acontece uma vez e fica no cache do navegador: <b id="h-tam"></b>
-        <b>O large-v3-turbo passou a carregar em fp16 no WebGPU</b> (1,6 GB no total, contra os 2,7 GB do fp32 que travavam na criação da sessão). Essa combinação foi demonstrada funcionando no projeto da biblioteca, mas ainda não foi validada nesta máquina: se o texto sair vazio ou degradado, a placa de vídeo provavelmente não suporta fp16, e aí a saída é o <b>small</b>. Na CPU (WASM) o turbo segue exigindo o encoder fp32 de 2,4 GB e trava.</p>
+        <b>O large-v3-turbo roda em fp16 no WebGPU</b> (1,6 GB de download). Num laptop de vídeo integrado, ele entregou mais texto que o base, mas levou cerca de 3 minutos para cada minuto de áudio. Em placa dedicada deve ser mais rápido, o que ainda não foi medido. Se o texto sair vazio ou degradado, a placa provavelmente não suporta fp16, e aí a saída é o <b>small</b>. Na CPU (WASM) o turbo segue exigindo o encoder fp32 de 2,4 GB e trava.</p>
       </div>
 
       <div class="field" id="f-device">
