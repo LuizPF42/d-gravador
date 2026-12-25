@@ -195,7 +195,9 @@ async function run(c) {
       const limpo = c.engine === 'local' && !c.tagarela ? dropLoops(res.words) : res.words;
       if (limpo.length < res.words.length)
         log(`${res.words.length - limpo.length} palavras removidas por repetição degenerada do modelo.`, 'warn');
-      turns = buildTurns(limpo, segments);
+      const t = performance.now();
+      turns = await buildTurns(limpo, segments);     // com diarização, confere a voz de cada frase
+      if (segments) tDiar += (performance.now() - t) / 1000;
       texto = limpo.map(w => w.text).join('').trim() || texto;
       if (c.engine === 'greenpt' && c.diar && turns.every(t => t.speaker == null))
         log('Não foi possível identificar os falantes deste áudio.', 'warn');

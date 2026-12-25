@@ -98,11 +98,12 @@ Clique em **Exportar para QualiLab** e importe o arquivo pela opção QDPX do Qu
 
 ## Diarização
 
-Em todos os modos, a diarização opcional roda no dispositivo em três etapas.
+Em todos os modos, a diarização opcional roda no dispositivo em quatro etapas.
 
 1. **Detecção de fala** com `pyannote-segmentation-3.0` em janelas de 10 segundos, que é o tamanho em que o modelo foi treinado. As janelas se sobrepõem pela metade e a região comum é fundida pela média, então cada instante tem duas medições em vez de uma.
 2. **Identificação de voz** com `wespeaker-voxceleb-resnet34-LM`.
 3. **Agrupamento** aglomerativo (average linkage, distância cosseno) dos embeddings.
+4. **Conferência por frase.** Depois da transcrição, a voz de cada frase é comparada com a de cada pessoa. É o que devolve ao dono a pergunta curta que a detecção juntou à resposta.
 
 **A fala sobreposta conta.** O modelo classifica cada pedacinho de áudio em 7 categorias: ninguém falando, locutor 1, 2, 3, e três combinações de duas pessoas falando ao mesmo tempo. Uma versão anterior descartava as combinações, e com isso todo trecho em que duas pessoas se atropelavam desaparecia da separação de falantes. Agora a probabilidade da combinação entra nas duas pessoas envolvidas, que é a leitura correta: um pedaço marcado como "locutor 1 e locutor 2" é evidência a favor dos dois.
 
@@ -112,7 +113,7 @@ Em troca, os momentos de atropelo são ignorados no cálculo da voz, porque um r
 
 No **GreenPT**, o serviço também retorna um identificador de falante por palavra. O aplicativo só o usa se a separação no dispositivo falhar.
 
-**Informe o número de falantes se você souber.** Numa entrevista você sabe que são 2, e com isso o agrupamento é cortado exatamente nesse ponto em vez de adivinhado por limiar.
+**Informe o número de falantes se você souber.** Numa entrevista você sabe que são 2, e com isso o agrupamento é cortado exatamente nesse ponto em vez de adivinhado por limiar. Com três pessoas de voz parecida, isso pesa muito: nos testes, o automático juntou duas delas numa só.
 
 Os embeddings saem de uma janela deslizante de 3 segundos a cada 2 dentro da fala, e não um por trecho: essa densidade é o que torna o agrupamento estável. Grupos com poucos membros são reatribuídos ao centróide do grupo grande mais próximo.
 

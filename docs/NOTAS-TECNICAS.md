@@ -56,8 +56,14 @@ Três motores
 - Binarização por **histerese** (entra em 0,5, sai em 0,35 = limiar − 0,15), como o `_find_segments` do pyannote, para não picar o trecho a cada oscilação em volta do limiar.
 - **Fala sobreposta não entra no embedding.** É consequência obrigatória da marginalização: dois trechos passam a cobrir o mesmo tempo, e um recorte dali misturaria duas vozes num vetor só, que é exatamente o que envenena a clusterização. Mesma regra do `exclude_overlap` do pyannote (`clean_frames = soma < 2`), com o mesmo fallback de usar o trecho inteiro quando não sobra nada limpo — e o log avisa quantas janelas caíram no fallback, porque a atribuição de locutor delas é menos confiável.
 - Identidade global continua vindo de `wespeaker-voxceleb-resnet34-LM` e de `agrupar()`. **O casamento por permutação NÃO substitui isso**: a cadeia se apoia em 5s de sobreposição por vez e não sobrevive a quem fala só no começo e volta no fim. No `onnx-asr` esse casamento serve para VAD, onde identidade não importa; aqui ele serve para a fusão ser correta e para o rótulo local ser um prior utilizável.
-- **`buildTurns` precisou de desempate.** Com trechos sobrepostos, mais de um pode conter a mesma palavra, e o `find()` antigo pegava o primeiro na ordem do array, que é arbitrário. Agora vence o locutor com maior probabilidade média no trecho (`conf`).
-- **Palavra na pausa vai para a borda mais próxima, não para o centro** (22/12/2026). O centro favorecia o trecho curto: na chamada real do GreenPT, "eletrônico." e "cuidadosa." foram para a pergunta seguinte. Já "Era" saiu adiantada, colada em "naquele período?", e nenhuma distância resolve isso. `atribuirFalantes()` passa ao falante seguinte uma única palavra que abre frase antes da troca, só se ela estiver no fim do trecho e houver pausa de 0,3 s ou mais depois dele. Sem pausa pode ser interrupção, e nada muda. Com os trechos reais e tempos de palavra simulados, o caso foi de 3 erros para 0. Limite conhecido: se a última palavra do turno vier atrasada e esticada até a fala seguinte, ela ainda troca de falante. A regra inversa não foi incluída porque levaria embora respostas curtas como "Não.".
+- **O falante é decidido por frase, em `atribuirFalantes()`** (25/12/2026). Substitui o desempate por probabilidade média do trecho (`conf`) e a regra da palavra antes da pausa, de 22/12/2026.
+  1. *Pelos trechos.* Cada palavra vota em quem tem mais probabilidade somada naquele intervalo (`forca()`). A média do trecho inteiro mandava uma fala curta, dentro do trecho longo de outra pessoa, para a pessoa errada. Dentro da frase, trocar de falante custa 1,5 palavra, então uma palavra adiantada ou esticada não leva a frase com ela.
+  2. *Pela voz.* O pyannote às vezes junta uma pergunta curta à fala vizinha, e aí o trecho está errado. A voz da frase é comparada com o centro de cada pessoa e vence se a semelhança cosseno for de 0,3 ou mais, com folga de 0,1 sobre a segunda. Fora disso fica o passo 1.
+  - Frase com mais de 25 palavras indica texto sem pontuação. Ela é cortada nas pausas de 0,1 s, e a troca passa a custar 0,5 palavra.
+  - As janelas de voz já calculadas são reaproveitadas se cobrirem 75% da frase. Com qualquer cobertura, o ganho sumia no Whisper Small, que estica o tempo das palavras.
+  - Se a conferência falhar, a transcrição sai com os falantes do passo 1 e um aviso no log.
+
+  As medições estão em "Falante por palavra medido em 25/12/2026".
 
 - **CMN não é o que explica o limiar** (verificado em 02/09/2026, hipótese descartada). O `onnx-asr` subtrai a média por banda fora do grafo (`features -= features.mean(axis=1)`), o que sugeria que aqui faltasse. Não falta: o `WeSpeakerFeatureExtractor` do transformers.js já faz essa subtração, e o `fbank_centering_span` do `onnx-community/wespeaker-voxceleb-resnet34-LM` é `null`, que é o que liga esse branch. A diferença de limiar continua sendo o recorte cru contra a máscara de ativação.
 - **Máscara de ativação no embedding não é portável como está.** O pyannote extrai um embedding por (janela × locutor local) passando a máscara de frames como `weights` para o **pooling dentro do modelo** (`speaker_diarization.py`, `get_embeddings`). O grafo ONNX do wespeaker não tem entrada de pesos — só `feats` → `embs` — então pooling ponderado não existe por aqui. Aproximações possíveis (zerar as amostras inativas, ou concatenar só as ativas) não são o mesmo cálculo e precisam ser medidas contra os 4 casos antes de valerem algo. **É este o item que resta para tentar herdar o `threshold: 0.7045` oficial**, não a clusterização.
@@ -264,9 +270,42 @@ Laptop com Iris Xe, Chrome, `servir.py`, diarização desligada, encoder fp32. Q
 - **O int8 na CPU não resolve áudio ruim.** No difícil, os três perderam quase os mesmos blocos, o maior com 59 palavras seguidas. A causa não é só a precisão do decoder e continua sem investigação.
 - **Velocidade:** com uma fila na placa e outra na CPU ao mesmo tempo, o Small ficou entre 0,9× e 1,1× em WebGPU e entre 0,6× e 1,1× em WASM, sem contar as execuções que incluíram download. Serve de ordem de grandeza, não de comparação fina.
 
+## Falante por palavra medido em 25/12/2026
+
+Parcela das palavras atribuídas à pessoa errada. São dois conjuntos:
+
+- **Sintéticos:** sete áudios com gabarito e 1.592 palavras no GreenPT. Inclui o áudio difícil de 22/12/2026, um de troca rápida e um com três vozes, em que a terceira é uma das outras com o tom alterado.
+- **Vozes reais:** quatro conversas montadas com leituras em português do MLS/LibriVox (domínio público), com 759 palavras, 2 ou 3 pessoas e cortes arbitrários. O gabarito é o tempo de cada recorte. Serviram para conferir. Os limites da conferência de voz foram escolhidos nos sintéticos, e a regra do texto sem pontuação e a cobertura de 75% foram ajustadas olhando os dois conjuntos.
+
+| Palavras de | Sintéticos: antes | Sintéticos: agora | Vozes reais: antes | Vozes reais: agora |
+|---|---|---|---|---|
+| GreenPT green-s | 6,3% | 0,8% | 13,6% | 5,4% |
+| TAGARELA WASM | 6,5% | 0,3% | 13,6% | 4,7% |
+| Whisper Small WASM | 6,5% | 1,9% | 10,8% | 7,5% |
+| GreenPT sem pontuação (simulado) | 6,4% | 3,5% | 13,6% | 5,0% |
+| GreenPT em segmentos por frase (simulado) | 7,0% | 2,3% | 18,5% | 9,9% |
+
+Número de falantes informado. Em automático, as vozes reais dão o mesmo resultado, e os sintéticos com GreenPT caem só de 11,4% para 9,5%, porque nos dois áudios de três pessoas o agrupamento acha duas.
+
+**Comparação com outros projetos.** Lidos em 25/12/2026, com as palavras do GreenPT. As três primeiras linhas usam os nossos trechos e mudam só a atribuição. A quarta troca também a diarização, com `pyannote.audio` 4.2.0 e o modelo `community-1`. Parcela no falante errado:
+
+| Método | Sintéticos, informado | Sintéticos, automático | Reais, informado | Reais, automático |
+|---|---|---|---|---|
+| WhisperX e aTrain: maior interseção com a palavra | 6,4% | 11,4% | 12,9% | 12,9% |
+| noScribe: menor trecho que cobre 80%, aplicado por palavra | 6,0% | 11,0% | 12,9% | 12,9% |
+| whisper-diarization: início da palavra e maioria da frase | 7,0% | 12,1% | 18,6% | 18,6% |
+| pyannote community-1 com atribuição do WhisperX | 5,6% | 7,2% | 11,1% | 14,6% |
+| D·Gravador | 0,8% | 9,5% | 5,4% | 5,4% |
+
+- **A receita é a mesma nos projetos lidos:** diarização e transcrição separadas, unidas pelo tempo. A frase como unidade também existe no whisper-diarization. A comparação de voz por frase não apareceu em nenhum deles.
+- **O community-1 conta melhor os falantes no áudio de três vozes** (achou 3, e aqui saem 2), mas achou 4 no áudio difícil, que tem 3. O agrupamento dele (VBx com PLDA) é o candidato para melhorar o automático.
+- **O community-1 cabe no navegador sem Pyodide.** O Pyodide não lista PyTorch nem onnxruntime entre os pacotes. Já existe conversão para ONNX de 33 MB, CC BY 4.0, em [daniel-g-c/scriba-models](https://huggingface.co/daniel-g-c/scriba-models). Não foi testada aqui. O código do Scriba é GPL-3.0, então o VBx teria de partir do original, Apache-2.0.
+- **Tempo:** a conferência levou 5,4 s em 3min35 de áudio, contra 19,3 s da diarização. Entra na estimativa como parte dela.
+- **O que ainda erra:** frase em que a pontuação junta duas pessoas, e fala sobreposta. Nas vozes reais, os cortes arbitrários deixam a pontuação pior que numa entrevista. Por outro lado, cada voz vem de uma gravação diferente, o que facilita a comparação.
+
 ## Não verificado
 
-Áudio longo nos dois serviços externos e o aviso de voz sem texto em gravação real. O Small em WASM contra WebGPU numa placa dedicada, com os áudios de 25/12/2026.
+Separação de falantes por frase em entrevista real, com todos no mesmo microfone. Áudio longo nos dois serviços externos e o aviso de voz sem texto em gravação real. O Small em WASM contra WebGPU numa placa dedicada, com os áudios de 25/12/2026.
 
 ## Convenções
 
