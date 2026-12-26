@@ -44,7 +44,8 @@ const REMOTOS = {
     aviso: 'O áudio será enviado à Microsoft e transcrito na região Brazil South. Antes de enviar dados sensíveis, confira as condições do seu contrato com ela.',
     consentimento: 'Tenho autorização para enviar este áudio à Microsoft e cumpro os requisitos para dados sensíveis.',
     porHora: () => ['US$', 0.36],
-    cobranca: 'O Azure cobra por uso no cartão da conta, sem limite automático, e cada envio conta, inclusive as novas tentativas. Conta nova tem US$ 200 de crédito por 30 dias e só passa a cobrar se você mudar para o pagamento por uso.' },
+    cobranca: 'O Azure cobra por uso no cartão da conta, sem limite automático, e cada envio conta, inclusive as novas tentativas.',
+    credito: 'No momento de desenvolvimento (26/12/2026), o Azure oferecia US$ 200,00 de crédito por 30 dias.' },
   greenpt: { nome: 'GreenPT', modelo: 'green-s-pro', conta: 'https://account.greenpt.ai/',
     aviso: 'O áudio será enviado ao GreenPT na União Europeia. Dados sensíveis exigem acordo prévio por escrito.',
     consentimento: 'Tenho autorização para enviar este áudio ao GreenPT e cumpro os requisitos para dados sensíveis.',
@@ -643,7 +644,7 @@ function custoEstimado(c, dur) {
   const [moeda, porHora] = remoto.porHora(c);
   return `≈ ${moeda} ${(porHora * dur / 3600).toFixed(4).replace('.', ',')} (${moeda} ${String(porHora).replace('.', ',')}/h)`;
 }
-const alertaCobranca = c => REMOTOS[c.engine]?.cobranca ? `<p class="kv warn cobranca"><b>Cuidado com a fatura.</b> ${esc(REMOTOS[c.engine].cobranca)}</p>` : '';
+const alertaCobranca = c => REMOTOS[c.engine]?.cobranca ? `<p class="kv warn destaque"><b>Cuidado com a fatura.</b> ${esc(REMOTOS[c.engine].cobranca)} <b>${esc(REMOTOS[c.engine].credito)}</b> Confira no portal se a sua conta ainda tem crédito.</p>` : '';
 function renderEst() {
   const { dur, partes, total, algumChute, c, paralelo } = estimar();
   const nomeMotor = nomeCurto(c);

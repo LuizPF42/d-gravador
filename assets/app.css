@@ -87,7 +87,7 @@ button.ghost { background:white; color:var(--fg); border-color:var(--bd); font-w
 button.link { background:none; border:0; color:var(--acc); padding:0; font-weight:500; }
 button:disabled, input:disabled, select:disabled { opacity:.45; cursor:not-allowed; }
 .nav { display:flex; justify-content:space-between; gap:12px; margin-top:26px; }
-.kv.cobranca { border-left:3px solid var(--warn); background:#fbf5e9; padding:10px 14px; margin:12px 0; }
+.kv.destaque { border-left:3px solid var(--warn); background:#fbf5e9; padding:10px 14px; margin:12px 0; }
 details > summary { cursor:pointer; color:var(--acc); font-size:14px; }
 details[open] > summary { margin-bottom:10px; }
 

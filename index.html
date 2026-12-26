@@ -108,12 +108,15 @@
         <input type="password" id="apiKey" autocomplete="off" spellcheck="false" placeholder="Cole sua chave de API">
         <p class="help"><a id="keyLink" target="_blank" rel="noreferrer">Obter chave</a> · A chave fica em memória nesta aba e é apagada ao trocar de modo.</p>
         <p class="help" id="remoteNote"></p>
-        <details id="h-azure" hidden>
+        <div id="h-azure" hidden>
+        <p class="kv warn destaque"><b>Selecione a região certa: Brazil South.</b> Confira esse campo ao criar o recurso, porque ele pode vir com outra região marcada e não dá para trocar depois. É essa região que mantém o áudio no Brasil, e o app recusa chave de qualquer outra.</p>
+        <p class="kv warn destaque"><b>No momento de desenvolvimento (26/12/2026), o Azure oferecia US$ 200,00 de crédito por 30 dias.</b> Confira a <a href="https://azure.microsoft.com/pt-br/free" target="_blank" rel="noreferrer">oferta atual</a> antes de abrir a conta.</p>
+        <details>
           <summary>Como criar a chave do Azure</summary>
           <ol class="help">
             <li>Abra uma conta em <a href="https://azure.microsoft.com/pt-br/free" target="_blank" rel="noreferrer">azure.microsoft.com</a>. <b>Use um cartão de crédito físico.</b> No Brasil, a Microsoft não aceita <a href="https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/change-credit-card" target="_blank" rel="noreferrer">cartão virtual ou pré-pago</a>, nem de débito, e a mensagem de erro não explica o motivo.</li>
             <li>No <a href="https://portal.azure.com/" target="_blank" rel="noreferrer">portal</a>, crie um recurso de <b>Serviços de fala</b>.</li>
-            <li>Em Região, escolha <b>Brazil South</b>. Chave de outra região não funciona aqui.</li>
+            <li>Em Região, escolha <b>Brazil South</b>, que aparece como “(South America) Brazil South”.</li>
             <li>Em Nome, use algo único, como <code>transcricao-</code> e alguns números. O nome não pode repetir o de nenhum outro cliente.</li>
             <li>Em Faixa de preços, escolha <b>Standard S0</b>. A gratuita (F0) não inclui a transcrição de arquivos.</li>
             <li>Na aba Rede, mantenha <b>Todas as redes</b>. Depois, clique em Examinar + criar.</li>
@@ -121,6 +124,7 @@
             <li>Crie um <a href="https://learn.microsoft.com/pt-br/azure/cost-management-billing/costs/tutorial-acm-create-budgets" target="_blank" rel="noreferrer">orçamento</a> para receber um e-mail quando o gasto passar do valor que você definir. O e-mail só avisa, e a cobrança continua.</li>
           </ol>
         </details>
+        </div>
       </div>
 
       <div class="field">

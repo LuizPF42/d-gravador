@@ -54,12 +54,18 @@ Nenhum dos dois foi medido com gravação real de entrevista. [Medições comple
 
 ### Criar a chave do Azure
 
+> [!IMPORTANT]
+> **Selecione a região certa: Brazil South.** Confira esse campo ao criar o recurso, porque ele pode vir com outra região marcada e não dá para trocar depois. É essa região que mantém o áudio no Brasil, e o app recusa chave de qualquer outra.
+
+> [!NOTE]
+> **No momento de desenvolvimento (26/12/2026), o Azure oferecia US$ 200,00 de crédito por 30 dias.** Confira a [oferta atual](https://azure.microsoft.com/pt-br/free) antes de abrir a conta.
+
 1. Abra uma conta em [azure.microsoft.com](https://azure.microsoft.com/pt-br/free) com um **cartão de crédito físico**. No Brasil, a Microsoft [não aceita cartão virtual ou pré-pago](https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/change-credit-card), nem de débito, e a mensagem de erro não explica o motivo.
 2. No [portal](https://portal.azure.com/), crie um recurso de **Serviços de fala**.
 3. Escolha a região **Brazil South**, um nome que ninguém use e a faixa **Standard S0**. A gratuita (F0) não inclui a transcrição de arquivos. Na aba Rede, mantenha **Todas as redes**.
 4. No recurso pronto, abra **Chaves e Ponto de Extremidade** e copie a CHAVE 1.
 
-**Cuidado com a fatura.** Conta nova tem [US$ 200 de crédito por 30 dias](https://azure.microsoft.com/pt-br/free) e só passa a cobrar se você mudar para o pagamento por uso. Depois da mudança, cada envio vai para o cartão e [não há limite de gasto](https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/spending-limit) para ligar. Um [orçamento](https://learn.microsoft.com/pt-br/azure/cost-management-billing/costs/tutorial-acm-create-budgets) avisa por e-mail quando o gasto passa do valor definido, mas não interrompe a cobrança.
+**Cuidado com a fatura.** A conta com crédito só passa a cobrar se você mudar para o pagamento por uso. Depois da mudança, cada envio vai para o cartão e [não há limite de gasto](https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/spending-limit) para ligar. Um [orçamento](https://learn.microsoft.com/pt-br/azure/cost-management-billing/costs/tutorial-acm-create-budgets) avisa por e-mail quando o gasto passa do valor definido, mas não interrompe a cobrança.
 
 ## Modelos do modo Local
 

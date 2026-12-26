@@ -9,7 +9,7 @@ Datas no formato dia/mês/ano. As medições citadas estão nas [notas técnicas
 - Novo modo externo: a transcrição rápida da Microsoft, só na região Brazil South. Chave de outra região é recusada.
 - Nos mesmos áudios de 1 hora, faltaram 2,5% e 5,2% das palavras, contra 7,1% e 14,1% no GreenPT antes do reenvio.
 - O texto vem sem o filtro padrão da Microsoft, que troca palavrões por asteriscos.
-- O passo 2 explica como criar a chave e avisa que o cadastro só aceita cartão de crédito físico.
+- O passo 2 explica como criar a chave e avisa que o cadastro só aceita cartão de crédito físico. Em destaque, lembra de selecionar a região Brazil South e informa o crédito de US$ 200,00 por 30 dias oferecido em 26/12/2026.
 - A estimativa e a confirmação alertam que o Azure cobra por uso, sem limite automático. A confirmação passa a mostrar o custo estimado em todos os modos externos.
 
 ## 25/12/2026
