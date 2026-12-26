@@ -40,10 +40,18 @@ function limparProgresso() {
 
 // ---- configuração persistida ------------------------------------------------
 const REMOTOS = {
+  azure: { nome: 'Azure', modelo: 'fast-transcription', conta: 'https://portal.azure.com/',
+    aviso: 'O áudio será enviado à Microsoft e transcrito na região Brazil South. Antes de enviar dados sensíveis, confira as condições do seu contrato com ela.',
+    consentimento: 'Tenho autorização para enviar este áudio à Microsoft e cumpro os requisitos para dados sensíveis.',
+    porHora: () => ['US$', 0.36],
+    cobranca: 'O Azure cobra por uso no cartão da conta, sem limite automático, e cada envio conta, inclusive as novas tentativas. Conta nova tem US$ 200 de crédito por 30 dias e só passa a cobrar se você mudar para o pagamento por uso.' },
   greenpt: { nome: 'GreenPT', modelo: 'green-s-pro', conta: 'https://account.greenpt.ai/',
-    aviso: 'O áudio será enviado ao GreenPT na União Europeia. Dados sensíveis exigem acordo prévio por escrito.' },
+    aviso: 'O áudio será enviado ao GreenPT na União Europeia. Dados sensíveis exigem acordo prévio por escrito.',
+    consentimento: 'Tenho autorização para enviar este áudio ao GreenPT e cumpro os requisitos para dados sensíveis.',
+    porHora: c => ['€', c.lang ? 0.23 : 0.28] },
   openrouter: { nome: 'OpenRouter', modelo: 'openai/whisper-large-v3-turbo', conta: 'https://openrouter.ai/settings/keys',
-    aviso: 'O áudio será enviado em trechos ao OpenRouter e ao provedor selecionado pelo serviço, só entre os que declaram não reter os dados. Use apenas material público sem dados pessoais.' }
+    aviso: 'O áudio será enviado em trechos ao OpenRouter e ao provedor selecionado pelo serviço, só entre os que declaram não reter os dados. Use apenas material público sem dados pessoais.',
+    consentimento: 'Confirmo que este áudio é público, sem dados pessoais, e autorizo o envio ao OpenRouter.' }
 };
 // Com idioma escolhido, a documentação do GreenPT só lista inglês e alemão no Green-S Pro,
 // entre os idiomas daqui. Português, espanhol, francês e italiano são do Green-S, pelo
@@ -123,7 +131,7 @@ function rateOf(stage, c) {
 function cfg() {                                   // tudo que o worker precisa, num objeto só
   const tagarela = S.engine === 'local' && S.model === TAGARELA;
   const c = {
-    engine: S.engine, model: modeloRemoto(S.engine, S.lang) ?? S.model, device: S.device,
+    engine: S.engine, servico: REMOTOS[S.engine]?.nome, model: modeloRemoto(S.engine, S.lang) ?? S.model, device: S.device,
     tagarela, dec: tagarela ? 'int8' : S.dec, lang: tagarela ? 'pt' : S.lang,
     diar: S.diar, nspk: +S.nspk || 0,
     tamMB: tamMB(S.model, S.device),
@@ -224,6 +232,7 @@ function syncCfg() {
     $('keyLabel').textContent = 'Chave de API do ' + r.nome;
     $('keyLink').href = r.conta;
     $('remoteNote').textContent = r.aviso;
+    $('h-azure').hidden = S.engine !== 'azure';
   }
   atualizaTamanho();
 }
@@ -625,19 +634,26 @@ function estimar() {
   const total = Math.max(tDiar, tAsr);
   return { dur, partes, total, algumChute, c, paralelo: tDiar > 0 };
 }
+// GreenPT e OpenRouter descontam de saldo comprado antes. No Azure a conta chega depois, então o
+// alerta aparece junto do valor, na estimativa e na confirmação.
+function custoEstimado(c, dur) {
+  const remoto = REMOTOS[c.engine];
+  if (!remoto) return 'R$ 0,00';
+  if (!remoto.porHora) return 'Variável por provedor. <a target="_blank" rel="noreferrer" href="https://openrouter.ai/openai/whisper-large-v3-turbo">Consultar tarifas em US$</a>';
+  const [moeda, porHora] = remoto.porHora(c);
+  return `≈ ${moeda} ${(porHora * dur / 3600).toFixed(4).replace('.', ',')} (${moeda} ${String(porHora).replace('.', ',')}/h)`;
+}
+const alertaCobranca = c => REMOTOS[c.engine]?.cobranca ? `<p class="kv warn cobranca"><b>Cuidado com a fatura.</b> ${esc(REMOTOS[c.engine].cobranca)}</p>` : '';
 function renderEst() {
   const { dur, partes, total, algumChute, c, paralelo } = estimar();
   const nomeMotor = nomeCurto(c);
   const remoto = REMOTOS[c.engine];
-  const euros = c.lang ? 0.23 : 0.28;
-  const custo = !remoto ? 'R$ 0,00' : c.engine === 'greenpt'
-    ? '≈ € ' + (euros * dur / 3600).toFixed(4).replace('.', ',') + ' (€ ' + String(euros).replace('.', ',') + '/h)'
-    : 'Variável por provedor. <a target="_blank" rel="noreferrer" href="https://openrouter.ai/openai/whisper-large-v3-turbo">Consultar tarifas em US$</a>';
   const semHistorico = (remoto || c.tagarela) && !rateOf('asr', c).aprendida;
   $('est').innerHTML = `
     <p class="kv">Motor: <b>${esc(nomeMotor)}</b> · 1 arquivo · ${fmtDur(dur)} de áudio</p>
     <p class="kv"><b>Tempo estimado:</b> ${semHistorico ? 'Disponível após a primeira execução' : fmtDur(total)}</p>
-    <p class="kv"><b>Custo estimado:</b> ${custo}</p>
+    <p class="kv"><b>Custo estimado:</b> ${custoEstimado(c, dur)}</p>
+    ${alertaCobranca(c)}
     <p class="help">${remoto ? 'Tempo e preço dependem do serviço e da conexão. Uma nova tentativa pode gerar outra cobrança.' +
       (c.engine === 'greenpt' && c.diar ? ' Se o GreenPT pular trechos com voz, o app reenvia só esses trechos, uma vez. Isso soma no máximo 25% ao custo, ou 1 minuto em áudios curtos.' : '') :
       algumChute ? 'Estimativa inicial baseada no dispositivo.' : 'Baseado na velocidade medida nas execuções anteriores.'}</p>
@@ -658,10 +674,9 @@ function renderResumo() {
     <p class="kv"><b>Motor:</b> ${esc(nomeCurto(c))}</p>
     <p class="kv"><b>Idioma:</b> ${c.tagarela ? 'Português brasileiro' : esc($('lang').selectedOptions[0].textContent)}</p>
     <p class="kv"><b>Diarização:</b> ${c.diar ? (c.nspk === 1 ? 'ligada, <b>1 falante: o áudio inteiro ficará com a mesma pessoa</b>' : c.nspk ? `ligada, ${c.nspk} falantes` : 'ligada, número de falantes automático') : 'desligada'}</p>
-    ${c.engine !== 'local' ? `<p class="kv warn">${esc(REMOTOS[c.engine].aviso)}</p>
-      <label class="chk"><input type="checkbox" id="consent"> ${c.engine === 'greenpt'
-        ? 'Tenho autorização para enviar este áudio ao GreenPT e cumpro os requisitos para dados sensíveis.'
-        : 'Confirmo que este áudio é público, sem dados pessoais, e autorizo o envio ao OpenRouter.'}</label>` : ''}`;
+    ${c.engine !== 'local' ? `<p class="kv"><b>Custo estimado:</b> ${custoEstimado(c, audioDur)}</p>
+      ${alertaCobranca(c)}<p class="kv warn">${esc(REMOTOS[c.engine].aviso)}</p>
+      <label class="chk"><input type="checkbox" id="consent"> ${esc(REMOTOS[c.engine].consentimento)}</label>` : ''}`;
   $('run').textContent = REMOTOS[c.engine] ? 'Enviar ao ' + REMOTOS[c.engine].nome + ' e transcrever' : 'Transcrever localmente';
 }
 

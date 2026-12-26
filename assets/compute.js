@@ -94,7 +94,7 @@ function mkProgress(canal) {
 
 const { loadDiarizer, diarize, buildTurns } =
   self.criarDiarizacao({ SR, lib, mkProgress, log, prog, fmt, yield_ });
-const { loadASR, localTranscribe, greenPT, recuperarPulados, openRouter, ApiError, loopScore, LOOP_MIN, dropLoops } =
+const { loadASR, localTranscribe, greenPT, azure, recuperarPulados, openRouter, ApiError, loopScore, LOOP_MIN, dropLoops } =
   self.criarTranscricao({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, memoria });
 
 function friendly(e) {
@@ -159,6 +159,9 @@ const conferirIdioma = c => {
   return `Confira se a gravação está mesmo em ${nome}. Se não estiver, troque o idioma no passo 2 ou use a detecção automática.`;
 };
 
+// Serviços que recebem o áudio inteiro de uma vez e marcam o tempo de cada palavra.
+const umPedido = c => c.engine === 'greenpt' || c.engine === 'azure';
+
 // Pede de novo ao GreenPT só os trechos com voz e sem palavra. O texto que já veio foi pago:
 // se o reenvio falhar, ele fica como está, e os trechos aparecem no aviso do fim.
 async function completar(c, res, segments, duration, contarTempo) {
@@ -191,7 +194,7 @@ async function run(c) {
     const pAsr = (async () => {
       if (c.engine === 'local') await loadASR(c);
       const t = performance.now();
-      const r = c.engine === 'local' ? await localTranscribe(audio, c) : c.engine === 'greenpt' ? await greenPT(audio, c) : await openRouter(audio, c, envio.signal);
+      const r = await { local: localTranscribe, greenpt: greenPT, azure, openrouter: openRouter }[c.engine](audio, c, envio.signal);
       tAsr = (performance.now() - t) / 1000;
       return r;
     })();
@@ -217,11 +220,11 @@ async function run(c) {
     if (c.engine === 'greenpt' && segments) res = await completar(c, res, segments, duration, s => { tAsr += s; });
 
     let turns, texto = res.text;
-    if (c.engine === 'greenpt' && !res.text.trim()) {
+    if (umPedido(c) && !res.text.trim()) {
       turns = [];
       const fala = segments ? somaTempo(unirTrechos(segments)) : 0;
       log(fala >= FALA_MUDA_S
-        ? `O GreenPT não devolveu texto, mas há ${fmtDur(fala)} de voz neste áudio. ${conferirIdioma(c)}`
+        ? `O ${c.servico} não devolveu texto, mas há ${fmtDur(fala)} de voz neste áudio. ${conferirIdioma(c)}`
         : `Nenhuma fala identificada.${segments ? '' : ' ' + conferirIdioma(c)}`, 'warn');
     } else if (res.words?.length) {
       const limpo = c.engine === 'local' && !c.tagarela ? dropLoops(res.words) : res.words;
@@ -296,7 +299,8 @@ async function run(c) {
     post({ t: 'ok', turns, texto, duration, secs: (performance.now() - t0) / 1000, tDiar, tAsr, cobertura, separavel: !!sessao });
   } catch (e) {
     envio.abort();
-    const dica = c.tagarela ? (c.device === 'webgpu' ? ' Tente executar o TAGARELA em WASM (CPU).' :
+    const dica = c.engine === 'azure' && [401, 403].includes(e.status)
+      ? ' Use a CHAVE 1 de um recurso de fala criado na região Brazil South, na faixa Standard S0.' : c.tagarela ? (c.device === 'webgpu' ? ' Tente executar o TAGARELA em WASM (CPU).' :
       ' Verifique se os arquivos do modelo podem ser baixados. Você também pode tentar com Whisper Small.') : '';
     post({ t: 'erro', m: friendly(e) + dica });
   }

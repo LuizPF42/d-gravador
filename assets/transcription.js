@@ -144,10 +144,9 @@ self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, me
     return new Blob([buf], { type: 'audio/wav' });
   }
 
-  async function enviarAudio(url, key, body, tipo, prefixo, signal) {
+  async function enviarAudio(url, headers, body, signal) {
     const resposta = await fetch(url, {
-      method: 'POST', signal, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
-      headers: { Authorization: prefixo + ' ' + key, 'Content-Type': tipo }, body
+      method: 'POST', signal, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', headers, body
     });
     if (!resposta.ok) throw new ApiError(resposta.status,
       resposta.status === 402 ? 'Saldo insuficiente.' : 'O provedor recusou a transcrição.');
@@ -181,7 +180,7 @@ self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, me
     // Os falantes do serviço são a reserva para quando a diarização local falha.
     if (diar) url.searchParams.set('diarize_model', 'v2');
     // Só as amostras de áudio, sem nome, vídeo ou metadados do arquivo original.
-    const j = await enviarAudio(url, c.key, wav, 'audio/wav', 'Token');
+    const j = await enviarAudio(url, { Authorization: 'Token ' + c.key, 'Content-Type': 'audio/wav' }, wav);
     const alt = j.results?.channels?.[0]?.alternatives?.[0];
     if (typeof alt?.transcript !== 'string') throw new Error('Resposta inesperada do GreenPT.');
     // Alguns resultados trazem pontuação apenas na transcrição completa.
@@ -200,6 +199,42 @@ self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, me
     const ganho = ganhoDeVolume(audio);
     if (ganho > 1) log(`O volume da gravação está muito baixo. A cópia enviada ao GreenPT foi amplificada em ${(20 * Math.log10(ganho)).toFixed(0)} dB, e o seu arquivo não muda.`);
     return pedirGreenPT(pcmToWav(audio, ganho), c, c.diar);
+  }
+
+  // Endereço da região, e não o do recurso: chave de outra região é recusada, então o áudio só é
+  // transcrito no Brasil.
+  const AZURE_URL = 'https://brazilsouth.api.cognitive.microsoft.com/speechtotext/transcriptions:transcribe?api-version=2025-10-15';
+  const AZURE_IDIOMAS = { pt: 'pt-BR', en: 'en-US', es: 'es-MX', fr: 'fr-FR', de: 'de-DE', it: 'it-IT' };
+  // A referência da API limita o pedido a 2 horas e 250 MB. Em WAV, 1h50 ocupa 211 MB.
+  const AZURE_MAX_S = 110 * 60;
+  async function pedirAzure(wav, c, signal) {
+    const form = new FormData();
+    form.append('audio', wav, 'audio.wav');
+    form.append('definition', JSON.stringify({
+      locales: c.lang ? [AZURE_IDIOMAS[c.lang]] : [],   // lista vazia: modelo multilíngue
+      profanityFilterMode: 'None',                      // o padrão troca palavrões por asteriscos
+    }));
+    const j = await enviarAudio(AZURE_URL, { 'Ocp-Apim-Subscription-Key': c.key }, form, signal);
+    if (!Array.isArray(j.phrases)) throw new Error('Resposta inesperada do Azure.');
+    const item = w => ({ text: ' ' + (w.text ?? '').trim(),
+      timestamp: [w.offsetMilliseconds / 1000, (w.offsetMilliseconds + w.durationMilliseconds) / 1000] });
+    return {
+      words: j.phrases.flatMap(f => (f.words?.length ? f.words : [f]).map(item)),
+      text: (j.combinedPhrases ?? j.phrases).map(f => f.text).join(' ').trim(),
+    };
+  }
+
+  async function azure(audio, c, signal) {
+    const words = [], textos = [];
+    for (let i = 0; i < audio.length;) {
+      const fim = fimTrecho(audio, i, AZURE_MAX_S), t = i / SR;
+      prog('asr', 'Transcrevendo com Azure', Math.max(5, 100 * i / audio.length));
+      const r = await pedirAzure(pcmToWav(audio.subarray(i, fim)), c, signal);
+      textos.push(r.text);
+      words.push(...r.words.map(w => ({ ...w, timestamp: w.timestamp.map(x => x + t) })));
+      i = fim;
+    }
+    return { words, text: textos.join(' ').trim() };
   }
 
   // O GreenPT pula frases inteiras sem avisar, mais em áudio com ruído e eco. Os trechos em que a
@@ -258,8 +293,8 @@ self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, me
   }
 
   // Trechos curtos evitam o limite de tempo do provedor. Prefira pausas perto do corte.
-  function fimTrecho(audio, inicio) {
-    const teto = inicio + 180 * SR;
+  function fimTrecho(audio, inicio, maximo = 180) {
+    const teto = inicio + maximo * SR;
     if (teto >= audio.length) return audio.length;
     let menor = Infinity, fim = teto;
     for (let i = teto - 5 * SR; i < teto; i += 1600) {
@@ -289,7 +324,7 @@ self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, me
         provider: { zdr: true, data_collection: 'deny' },
       });
       const j = await enviarAudio('https://openrouter.ai/api/v1/audio/transcriptions',
-        c.key, body, 'application/json', 'Bearer', signal);
+        { Authorization: 'Bearer ' + c.key, 'Content-Type': 'application/json' }, body, signal);
       if (typeof j.text !== 'string') throw new Error('Resposta inesperada do OpenRouter.');
       textos.push(j.text.trim());
       const trechos = j.words?.length ? j.words : j.segments;
@@ -352,5 +387,5 @@ self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, me
     return out;
   }
 
-  return { loadASR, localTranscribe, greenPT, recuperarPulados, openRouter, ApiError, loopScore, LOOP_MIN, dropLoops };
+  return { loadASR, localTranscribe, greenPT, azure, recuperarPulados, openRouter, ApiError, loopScore, LOOP_MIN, dropLoops };
 };

@@ -38,8 +38,9 @@ O worker limita progresso e prévia a 10 mensagens por segundo por canal. Sem is
 
 O assistente tem cinco passos. Quando usado, o pyannote roda em paralelo com a transcrição.
 
-Três motores
+Quatro motores
 - `local` — Whisper via transformers.js em WebGPU/WASM, com a diarização rodando ao lado no navegador.
+- `azure` envia WAV em multipart para a transcrição rápida, `speechtotext/transcriptions:transcribe`, versão 2025-10-15, no endereço da região `brazilsouth`. Os tempos vêm por palavra, dentro de cada frase. A diarização do serviço não é pedida: ela analisaria a voz das pessoas fora do dispositivo, e a local já funciona. O pedido leva `profanityFilterMode: 'None'`, porque o padrão mascara palavrões. Sem idioma escolhido, `locales` vai vazio, o que aciona o modelo multilíngue.
 - `greenpt` envia WAV para /v1/listen. A montagem dos turnos usa os tempos das palavras e a diarização local. O falante que o serviço marca por palavra fica de reserva para quando ela falha. O modelo depende do idioma: a [documentação](https://docs.greenpt.ai/audio-prerecorded), lida em 21/12/2026, não lista português no `green-s-pro` com idioma fixo, e sim no `green-s`.
 - `openrouter` envia WAV em base64 para /api/v1/audio/transcriptions. A montagem dos turnos usa os tempos de cada trecho e a diarização local. O pedido leva `provider: { zdr: true, data_collection: 'deny' }`. Em 21/12/2026, os três provedores do modelo (DeepInfra, Prime Intellect e Groq) estavam na lista pública de retenção zero do OpenRouter.
 
@@ -350,9 +351,29 @@ Palavras no falante errado, simulando alguém que corrige a pior fala e manda re
 
 A correção não desfaz uma pessoa partida em dois grupos. No áudio de 1 hora em automático, cinco correções só baixaram os erros de 181 para 118. Nesse caso, escolha o número de falantes ou dê o mesmo nome aos dois.
 
+## Azure medido em 26/12/2026
+
+Chamadas reais, com os áudios sintéticos e de domínio público dos testes anteriores. Os números do GreenPT são das respostas de 25/12/2026 para os mesmos arquivos, sem o reenvio de trechos pulados.
+
+| Áudio | Azure, faltam | GreenPT, faltam | Vãos de voz de 2,5 s ou mais, Azure | GreenPT |
+|---|---|---|---|---|
+| 1 h, 2 vozes, ruído leve | 2,5% | 7,1% | 7, somando 23 s | 31, somando 203 s |
+| 1 h, 3 vozes, mais ruído, com 5 min de ruído acima da voz | 5,2% | 14,1% | 15, somando 111 s | 33, somando 391 s |
+
+- **Texto:** nos sete áudios sintéticos, com 1.637 palavras, 2,4% de erro contra 4,0%. Em cinco deles, os dois empatam. A diferença está no de três vozes, 1,7% contra 2,8%, e no difícil, 4,0% contra 8,1%.
+- **Falantes:** com o número informado, 0,6% das palavras no falante errado nos sintéticos e 6,0% nas vozes reais. O GreenPT deu 0,8% e 5,4% com a mesma versão da diarização.
+- **1 hora pelo app:** com a resposta real do Azure repetida no Chrome, 10 min no total, quase tudo da separação de falantes no dispositivo. Com 2 falantes informados, 0,1% das palavras no falante errado.
+- **Tempo do serviço:** 17 s e 25 s para 1 hora, contando o envio de 115 MB. Áudios de 1 a 4 minutos voltam em 1 a 2 s. Com `locales` vazio, cerca de 11 s.
+- **Volume baixo:** o áudio com a fala a -67 dBFS voltou sem nenhum erro. A amplificação feita para o GreenPT não é usada aqui.
+- **Reenvio de trechos pulados:** testado e descartado. Nos 7 vãos do primeiro áudio, voltaram 11 palavras, e 9 estavam no gabarito. Nos 15 do segundo, 55 e 31, ou seja, no trecho ruim o serviço inventa texto. Os vãos continuam aparecendo no log.
+- **Região:** a chave de Brazil South deu 401 em `eastus` e `westeurope`.
+- **Limite por pedido:** o guia fala em 5 horas e 500 MB, e a referência da API em 2 horas e 250 MB. O app corta em 1h50, que ocupa 211 MB.
+- **Faixa F0:** a [tabela de limites](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/speech-services-quotas-and-limits) não oferece a transcrição rápida nela.
+- **Preço:** US$ 0,36 por hora em `brazilsouth`, lido na API pública de preços da Microsoft.
+
 ## Não verificado
 
-Separação de falantes por frase em entrevista real, com todos no mesmo microfone. Separação de falantes em áudio de 2 horas no navegador. Áudio longo no OpenRouter e o aviso de voz sem texto em gravação real. O Small em WASM contra WebGPU numa placa dedicada, com os áudios de 25/12/2026. O large-v3-turbo em placa dedicada.
+Separação de falantes por frase em entrevista real, com todos no mesmo microfone. Separação de falantes em áudio de 2 horas no navegador. Áudio de mais de 1h50 no Azure com chamada real, e idiomas além do português nele. Áudio longo no OpenRouter e o aviso de voz sem texto em gravação real. O Small em WASM contra WebGPU numa placa dedicada, com os áudios de 25/12/2026. O large-v3-turbo em placa dedicada.
 
 ## Convenções
 
@@ -366,7 +387,7 @@ Na raiz, execute `py scripts/servir.py` ou `node scripts/servir.mjs` para testar
 
 1. Percorrer os cinco passos e verificar a validação de chave, áudio e confirmação de envio.
 2. Motor local em WebGPU e em WASM; trocar de modelo recarrega, repetir não.
-3. Verificar os dois modos externos, troca de chave, tempos dos trechos, histórico e exportação.
+3. Verificar os três modos externos, troca de chave, tempos dos trechos, histórico e exportação.
 4. Diarização ligada com `nspk=0` e com `nspk=2` num áudio de duas pessoas; renomear locutor; trocar o número de falantes no resultado, corrigir uma fala inteira e só uma frase, refazer e descartar; os 4 exports.
 5. Áudio longo (30 min ou mais): a aba não trava e a barra progride nas duas etapas.
 6. Máquina sem WebGPU: aviso no passo 2, opção desabilitada e o bloco "Sugestão para esta máquina" apontando base em WASM. Em máquina com GPU, o bloco deve dizer se há fp16 e o botão "Aplicar sugestão" deve aparecer só quando a escolha atual diverge da sugerida.

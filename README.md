@@ -25,19 +25,41 @@ Cabe a quem usa:
 - ter autorização para gravar, processar e, nos modos externos, enviar o áudio;
 - cumprir a LGPD, as regras da própria instituição e as exigências do comitê de ética;
 - conferir o texto com a gravação antes de citar, publicar ou tomar decisões com base nele;
-- avaliar os termos, a segurança e os custos do GreenPT e do OpenRouter, que são serviços de terceiros.
+- avaliar os termos, a segurança e os custos do Azure, do GreenPT e do OpenRouter, que são serviços de terceiros.
 
 ## Onde processar o áudio
 
 | Modo | Transcrição | Separação de falantes | Cobrança |
 |---|---|---|---|
 | **Local** (padrão) | Whisper Small por padrão ou TAGARELA v1 INT8 experimental para PT-BR. Usa CPU ou WebGPU. | pyannote + WeSpeaker no dispositivo | Grátis |
+| **Azure** | Transcrição rápida da Microsoft, na região Brazil South. | pyannote + WeSpeaker no dispositivo, se ativado | US$ 0,36/h, por uso, no cartão da conta |
 | **GreenPT** | Green-S em português, espanhol, francês e italiano. Green-S Pro em inglês, alemão e no modo multilíngue. Na União Europeia. | pyannote + WeSpeaker no dispositivo, com o GreenPT v2 como reserva | € 0,23/h com idioma escolhido ou € 0,28/h no modo multilíngue |
 | **OpenRouter** | Whisper Large V3 Turbo via provedor externo. Reserve para material público sem dados pessoais. | pyannote + WeSpeaker no dispositivo, se ativado | [Tarifa do provedor](https://openrouter.ai/openai/whisper-large-v3-turbo) |
 
-Para usar um serviço externo, crie uma chave pessoal no [GreenPT](https://account.greenpt.ai/) ou [OpenRouter](https://openrouter.ai/settings/keys), cole no passo 2 e confirme o destino no passo 5. Não há troca automática de serviço. Desative a diarização se o computador não comportar o pyannote. No OpenRouter, o pedido só aceita provedores que declaram não reter nem usar os dados, e falha se nenhum atender.
+Para usar um serviço externo, crie uma chave pessoal no [Azure](#criar-a-chave-do-azure), no [GreenPT](https://account.greenpt.ai/) ou no [OpenRouter](https://openrouter.ai/settings/keys), cole no passo 2 e confirme o destino no passo 5. Não há troca automática de serviço. Desative a diarização se o computador não comportar o pyannote. No OpenRouter, o pedido só aceita provedores que declaram não reter nem usar os dados, e falha se nenhum atender.
 
-Os modos externos enviam apenas o canal de áudio decodificado em WAV mono de 16 kHz, sem o nome original nem vídeo. O [GreenPT](https://docs.greenpt.ai/audio-prerecorded) recebe o áudio inteiro num pedido. Se ele pular trechos com voz, um segundo pedido leva só esses trechos, o que soma no máximo 25% ao custo, ou 1 minuto em áudios curtos. Gravação com volume muito baixo é amplificada na cópia enviada. Uma hora em WAV ocupa cerca de 115 MB. O [OpenRouter](https://openrouter.ai/blog/tutorials/transcription-on-openrouter/) recebe trechos consecutivos de até três minutos. Os tempos são ajustados para o arquivo inteiro. Se houver falha, trechos já processados podem ter sido cobrados.
+Os modos externos enviam apenas o canal de áudio decodificado em WAV mono de 16 kHz, sem o nome original nem vídeo. O [Azure](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/fast-transcription-create) recebe o áudio inteiro num pedido, ou em partes de até 1h50 cortadas numa pausa. O app pede o texto sem o filtro que troca palavrões por asteriscos. O [GreenPT](https://docs.greenpt.ai/audio-prerecorded) recebe o áudio inteiro num pedido. Se ele pular trechos com voz, um segundo pedido leva só esses trechos, o que soma no máximo 25% ao custo, ou 1 minuto em áudios curtos. Gravação com volume muito baixo é amplificada na cópia enviada. Uma hora em WAV ocupa cerca de 115 MB. O [OpenRouter](https://openrouter.ai/blog/tutorials/transcription-on-openrouter/) recebe trechos consecutivos de até três minutos. Os tempos são ajustados para o arquivo inteiro. Se houver falha, trechos já processados podem ter sido cobrados.
+
+### Azure ou GreenPT
+
+Os dois receberam os mesmos áudios sintéticos e de domínio público em português. Em gravação curta e limpa, empatam. Em áudio longo ou com ruído, o Azure perde menos texto.
+
+| Áudio | Azure | GreenPT |
+|---|---|---|
+| 1 h, 2 vozes, ruído leve: palavras que faltam | 2,5% | 7,1%, ou 4,1% com o reenvio dos trechos pulados |
+| 1 h, 3 vozes, mais ruído: palavras que faltam | 5,2% | 14,1% sem o reenvio |
+| 4 min, com ruído, eco e falas sobrepostas: erro de palavra | 4,0% | 8,1% |
+
+Nenhum dos dois foi medido com gravação real de entrevista. [Medições completas](docs/NOTAS-TECNICAS.md#azure-medido-em-26122026)
+
+### Criar a chave do Azure
+
+1. Abra uma conta em [azure.microsoft.com](https://azure.microsoft.com/pt-br/free) com um **cartão de crédito físico**. No Brasil, a Microsoft [não aceita cartão virtual ou pré-pago](https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/change-credit-card), nem de débito, e a mensagem de erro não explica o motivo.
+2. No [portal](https://portal.azure.com/), crie um recurso de **Serviços de fala**.
+3. Escolha a região **Brazil South**, um nome que ninguém use e a faixa **Standard S0**. A gratuita (F0) não inclui a transcrição de arquivos. Na aba Rede, mantenha **Todas as redes**.
+4. No recurso pronto, abra **Chaves e Ponto de Extremidade** e copie a CHAVE 1.
+
+**Cuidado com a fatura.** Conta nova tem [US$ 200 de crédito por 30 dias](https://azure.microsoft.com/pt-br/free) e só passa a cobrar se você mudar para o pagamento por uso. Depois da mudança, cada envio vai para o cartão e [não há limite de gasto](https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/spending-limit) para ligar. Um [orçamento](https://learn.microsoft.com/pt-br/azure/cost-management-billing/costs/tutorial-acm-create-budgets) avisa por e-mail quando o gasto passa do valor definido, mas não interrompe a cobrança.
 
 ## Modelos do modo Local
 
@@ -154,7 +176,7 @@ O aplicativo inicia em Local. As chaves externas ficam em memória e são descar
 
 A censura se aplica à exportação para o QualiLab e substitui apenas os nomes atribuídos aos falantes e suas menções exatas. O QDPX com mídia inclui a gravação original. Revise o conteúdo antes de compartilhar.
 
-Os rótulos de LGPD representam a avaliação desta integração. Consulte o Comitê de Ética antes do uso. A [adequação da UE pela ANPD](https://www.gov.br/anpd/pt-br/assuntos/assuntos-internacionais/transferencia-internacional-de-dados) e a [política do GreenPT](https://www.greenpt.com/privacy-policy) fundamentam a avaliação do GreenPT. Os [termos, seção 4](https://greenpt.com/terms-of-service), exigem acordo escrito prévio para categorias especiais de dados. No OpenRouter, o aplicativo não verifica as condições de cada provedor. Use apenas material público sem dados pessoais.
+Os rótulos de LGPD representam a avaliação desta integração. Consulte o Comitê de Ética antes do uso. No Azure, a avaliação se apoia na [política de dados da transcrição](https://learn.microsoft.com/en-us/azure/foundry/responsible-ai/speech-service/speech-to-text/data-privacy-security): a transcrição rápida não guarda o áudio nem o texto depois da resposta, e o processamento fica na região do recurso. O app só usa o endereço da região Brazil South, que recusa chave de outra região. Antes de enviar dados sensíveis, confira as condições do seu contrato com a Microsoft. A [adequação da UE pela ANPD](https://www.gov.br/anpd/pt-br/assuntos/assuntos-internacionais/transferencia-internacional-de-dados) e a [política do GreenPT](https://www.greenpt.com/privacy-policy) fundamentam a avaliação do GreenPT. Os [termos, seção 4](https://greenpt.com/terms-of-service), exigem acordo escrito prévio para categorias especiais de dados. No OpenRouter, o aplicativo não verifica as condições de cada provedor. Use apenas material público sem dados pessoais.
 
 ## Se a transcrição sair repetitiva
 
@@ -216,6 +238,7 @@ As mudanças estão no [histórico](docs/CHANGELOG.md). A arquitetura, as mediç
 - **A costura das janelas de diarização é recente e não foi validada em gravação real.** Ela foi testada com dados fabricados de resposta conhecida e num clipe sintético de 2 minutos, mas não nas reuniões reais de 38 minutos. O sinal a observar é o número de trechos e a atribuição de locutor em trecho de atropelo.
 - Os serviços externos dependem de saldo, conectividade, limites de tamanho e disponibilidade do provedor. Confirme os termos vigentes antes de enviar áudio.
 - **O GreenPT pula frases inteiras sem avisar, mais em gravação com ruído e eco.** Em 1 hora de áudio com ruído leve, faltaram 7,1% das palavras, e 4,1% depois do reenvio dos trechos pulados. Os que sobram aparecem no log. Sem a diarização, o app não tem como descobrir esses trechos.
+- **O Azure também pode perder trechos, em escala menor.** Num trecho de 5 minutos com o ruído acima da voz, ele deixou vãos de até 21 segundos. O app avisa no log e não reenvia, porque nos testes o reenvio trouxe pouco texto certo e algum inventado.
 - **O Whisper Small pode omitir frases inteiras.** Num áudio sintético difícil, com ruído, eco e falas sobrepostas, ele perdeu cerca de um quarto das palavras, tanto na CPU quanto na placa de vídeo. Confira o texto com a gravação, sobretudo quando o log avisar de cobertura baixa ou de voz sem texto.
 - **YouTube não é suportado.** O YouTube não entrega áudio a páginas de navegador. Baixe com `yt-dlp -x "URL"` e carregue o arquivo.
 - A diarização automática se apoia num limiar de distância entre vozes, então um participante que fala muito pouco pode ser absorvido por outro. Sempre que souber o número de falantes, informe.

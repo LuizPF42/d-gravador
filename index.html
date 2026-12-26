@@ -33,6 +33,12 @@
         <span class="desc">O computador transcreve e separa as falas sem enviar o áudio. Recomendado para entrevistas confidenciais.</span>
         <span class="kv"><b>Grátis</b>Baixe os modelos no primeiro uso</span>
       </label>
+      <label class="card pick" data-engine="azure">
+        <input type="radio" name="engine" value="azure"><strong>Azure</strong>
+        <span class="policy">Compatível com LGPD*</span>
+        <span class="desc">A Microsoft transcreve no Brasil e o computador separa as falas. Segundo a Microsoft, o áudio não fica guardado depois da resposta.</span>
+        <span class="kv"><b>US$ 0,36 por hora, cobrados por uso</b>Requer conta no Azure, aberta com cartão de crédito físico</span>
+      </label>
       <label class="card pick" data-engine="greenpt">
         <input type="radio" name="engine" value="greenpt"><strong>GreenPT</strong>
         <span class="policy">Compatível com LGPD*</span>
@@ -48,8 +54,8 @@
     </div>
     <div class="note">
       <p class="kv"><b>Antes de usar com dados reais.</b> Projeto em desenvolvimento, sem garantias nem auditoria independente documentada. O app não anonimiza gravações. <a href="https://github.com/LuizPF42/d-gravador#antes-de-usar-com-dados-reais" target="_blank" rel="noreferrer">Leia o aviso no README</a>.</p>
-      <p class="kv">* Avaliação baseada nos <a href="https://greenpt.com/terms-of-service" target="_blank" rel="noreferrer">termos</a> e na <a href="https://www.greenpt.com/privacy-policy" target="_blank" rel="noreferrer">política do GreenPT</a> e na <a href="https://www.gov.br/anpd/pt-br/assuntos/assuntos-internacionais/transferencia-internacional-de-dados" target="_blank" rel="noreferrer">decisão de adequação da UE pela ANPD</a>. Não é uma garantia legal. Consulte seu Comitê de Ética antes do uso.</p>
-      <p class="kv">Dados sensíveis exigem acordo prévio por escrito com o GreenPT. A classificação do OpenRouter vale para esta integração, que não verifica as políticas de cada provedor.</p>
+      <p class="kv">* No Azure, avaliação baseada na <a href="https://learn.microsoft.com/en-us/azure/foundry/responsible-ai/speech-service/speech-to-text/data-privacy-security" target="_blank" rel="noreferrer">política de dados da transcrição</a>: o processamento fica na região da chave, e o app só usa a do Brasil. No GreenPT, avaliação baseada nos <a href="https://greenpt.com/terms-of-service" target="_blank" rel="noreferrer">termos</a> e na <a href="https://www.greenpt.com/privacy-policy" target="_blank" rel="noreferrer">política do serviço</a> e na <a href="https://www.gov.br/anpd/pt-br/assuntos/assuntos-internacionais/transferencia-internacional-de-dados" target="_blank" rel="noreferrer">decisão de adequação da UE pela ANPD</a>. Não é uma garantia legal. Consulte seu Comitê de Ética antes do uso.</p>
+      <p class="kv">Dados sensíveis exigem acordo prévio por escrito com o GreenPT. No Azure, confira o seu contrato com a Microsoft. A classificação do OpenRouter vale para esta integração, que não verifica as políticas de cada provedor.</p>
     </div>
     <div class="nav"><span></span><button data-go="2">Continuar</button></div>
   </section>
@@ -102,6 +108,19 @@
         <input type="password" id="apiKey" autocomplete="off" spellcheck="false" placeholder="Cole sua chave de API">
         <p class="help"><a id="keyLink" target="_blank" rel="noreferrer">Obter chave</a> · A chave fica em memória nesta aba e é apagada ao trocar de modo.</p>
         <p class="help" id="remoteNote"></p>
+        <details id="h-azure" hidden>
+          <summary>Como criar a chave do Azure</summary>
+          <ol class="help">
+            <li>Abra uma conta em <a href="https://azure.microsoft.com/pt-br/free" target="_blank" rel="noreferrer">azure.microsoft.com</a>. <b>Use um cartão de crédito físico.</b> No Brasil, a Microsoft não aceita <a href="https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/change-credit-card" target="_blank" rel="noreferrer">cartão virtual ou pré-pago</a>, nem de débito, e a mensagem de erro não explica o motivo.</li>
+            <li>No <a href="https://portal.azure.com/" target="_blank" rel="noreferrer">portal</a>, crie um recurso de <b>Serviços de fala</b>.</li>
+            <li>Em Região, escolha <b>Brazil South</b>. Chave de outra região não funciona aqui.</li>
+            <li>Em Nome, use algo único, como <code>transcricao-</code> e alguns números. O nome não pode repetir o de nenhum outro cliente.</li>
+            <li>Em Faixa de preços, escolha <b>Standard S0</b>. A gratuita (F0) não inclui a transcrição de arquivos.</li>
+            <li>Na aba Rede, mantenha <b>Todas as redes</b>. Depois, clique em Examinar + criar.</li>
+            <li>Com o recurso pronto, abra <b>Chaves e Ponto de Extremidade</b> e copie a CHAVE 1.</li>
+            <li>Crie um <a href="https://learn.microsoft.com/pt-br/azure/cost-management-billing/costs/tutorial-acm-create-budgets" target="_blank" rel="noreferrer">orçamento</a> para receber um e-mail quando o gasto passar do valor que você definir. O e-mail só avisa, e a cobrança continua.</li>
+          </ol>
+        </details>
       </div>
 
       <div class="field">
