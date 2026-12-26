@@ -14,6 +14,19 @@ O processamento roda num Web Worker quando o navegador permite, e aí a página 
 
 O D·Gravador é um projeto pessoal em desenvolvimento, distribuído sob licença MIT, sem garantias e sem auditoria de segurança independente documentada. O app não anonimiza o material. [Onde o áudio é processado](#onde-processar-o-áudio) · [Privacidade](#privacidade)
 
+## Isenção de responsabilidade
+
+O D·Gravador é um projeto pessoal do autor. Ele não é produto, serviço nem recomendação de nenhuma instituição com que o autor tenha ou tenha tido vínculo, e nenhuma delas responde pelo aplicativo ou pelo uso que se faz dele.
+
+O software é oferecido no estado em que se encontra, sem garantia de funcionamento, precisão ou adequação a uma finalidade, nos termos da [licença MIT](LICENSE). A transcrição e a separação de falantes contêm erros e omissões. Na medida permitida pela lei, o autor não responde por perdas ou danos decorrentes do uso.
+
+Cabe a quem usa:
+
+- ter autorização para gravar, processar e, nos modos externos, enviar o áudio;
+- cumprir a LGPD, as regras da própria instituição e as exigências do comitê de ética;
+- conferir o texto com a gravação antes de citar, publicar ou tomar decisões com base nele;
+- avaliar os termos, a segurança e os custos do GreenPT e do OpenRouter, que são serviços de terceiros.
+
 ## Onde processar o áudio
 
 | Modo | Transcrição | Separação de falantes | Cobrança |
@@ -176,7 +189,7 @@ A leitura do pipeline também ajudou a conferir a lógica de agrupamento de voze
 
 O código original do D·Gravador está sob a [licença MIT](LICENSE). Consulte os [avisos de terceiros](THIRD-PARTY-NOTICES.md) para as atribuições e licenças do código adaptado e das dependências.
 
-O D·Gravador é um projeto pessoal de [Luiz Pimenta Filho](https://orcid.org/0000-0002-5165-6232), no âmbito do [LabDados / FGV Direito SP](https://direitosp.fgv.br/nucleos-de-pesquisa/laboratorio-dados-pesquisa-empirica-direito-labdados). É mantido pelo autor e desenvolvido com ChatGPT via [Codex](https://openai.com/codex/), sob sua direção e revisão. O projeto não representa posição institucional. Cabe a quem usa adotar as cautelas éticas e legais da sua pesquisa.
+O D·Gravador é um projeto pessoal de [Luiz Pimenta Filho](https://orcid.org/0000-0002-5165-6232). É mantido pelo autor e desenvolvido com ChatGPT via [Codex](https://openai.com/codex/), sob sua direção e revisão. Leia também a [isenção de responsabilidade](#isenção-de-responsabilidade).
 
 ## Histórico
 

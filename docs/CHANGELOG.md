@@ -65,7 +65,7 @@ Datas no formato dia/mês/ano. As medições citadas estão nas [notas técnicas
 
 - TAGARELA v1 INT8 como opção local experimental para português brasileiro, com a mesma diarização. Whisper Small é o padrão para instalações novas.
 
-- Local como padrão, com GreenPT e OpenRouter no lugar do LabDados.
+- Local como padrão, com GreenPT e OpenRouter no lugar do serviço externo anterior.
 - Chaves em memória, aviso de privacidade e autorização por envio.
 - Diarização por palavra no GreenPT e separação local opcional no OpenRouter.
 
