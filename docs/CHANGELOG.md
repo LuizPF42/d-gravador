@@ -4,6 +4,16 @@ Datas no formato dia/mês/ano. As medições citadas estão nas [notas técnicas
 
 ## 25/12/2026
 
+### Áudio longo no GreenPT e correção dos falantes na tela
+
+- A tela de resultados permite testar outro número de falantes sem transcrever de novo e sem custo.
+- Clicar no nome de quem fala abre a correção: renomear a pessoa, passar a fala inteira ou só algumas frases para outra pessoa, ou criar alguém que faltava. As falas corrigidas servem de exemplo para refazer as outras. Em 1 hora de áudio com três vozes, partindo do número errado de falantes, uma correção baixou as palavras no falante errado de 2.228 para 40.
+- Trechos com voz que o GreenPT pulou são reenviados uma vez e encaixados no texto. Em 1 hora de áudio com ruído leve, as palavras que faltavam caíram de 7,1% para 4,1%. O reenvio soma no máximo 25% ao custo, ou 1 minuto em áudios curtos, e depende da diarização ligada.
+- Gravação com volume muito baixo é amplificada na cópia enviada ao GreenPT. O arquivo original não muda.
+- Quando o GreenPT não devolve texto e há voz no áudio, o aviso sugere conferir o idioma escolhido.
+
+### Falante por frase e padrões do modo Local
+
 - O falante passa a ser decidido por frase, comparando a voz dela com a de cada pessoa. Perguntas curtas deixam de ir para quem está respondendo. Com o GreenPT e o número de falantes informado, as palavras no falante errado caíram de 6,3% para 0,8% nos áudios sintéticos e de 13,6% para 5,4% em vozes reais. Vale para todos os modelos.
 - O Whisper Small passa a rodar em WASM (CPU) por padrão, mesmo com placa de vídeo. Em quatro áudios limpos, ele perdeu 51 de 674 palavras em WebGPU e nenhuma na CPU. Quem já tinha escolhido WebGPU mantém a escolha e vê a sugestão no passo 2.
 - O whisper-medium aparece como não recomendado, e o passo 2 avisa antes de continuar com ele. O seletor dizia que a qualidade era acima do Small.

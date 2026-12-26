@@ -133,14 +133,14 @@ self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, me
   class ApiError extends Error {
     constructor(status, body) { super(`HTTP ${status}: ${String(body).slice(0, 400)}`); this.status = status; }
   }
-  function pcmToWav(f32) {
+  function pcmToWav(f32, ganho = 1) {
     const n = f32.length, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
     const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
     w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt ');
     v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
     v.setUint32(24, SR, true); v.setUint32(28, SR * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
     w(36, 'data'); v.setUint32(40, n * 2, true);
-    for (let i = 0; i < n; i++) { const s = Math.max(-1, Math.min(1, f32[i])); v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true); }
+    for (let i = 0; i < n; i++) { const s = Math.max(-1, Math.min(1, f32[i] * ganho)); v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true); }
     return new Blob([buf], { type: 'audio/wav' });
   }
 
@@ -156,14 +156,32 @@ self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, me
     return json;
   }
 
-  async function greenPT(audio, c) {
+  // O GreenPT quase não ouve gravação baixa: medido em 25/12/2026, o mesmo trecho com a fala a
+  // -67 dBFS voltou sem 91% das palavras, e com volume normal, sem 8%. A fala é medida pelas
+  // janelas mais altas, e o pico das 0,5% mais altas segura o ganho para ela não distorcer.
+  // Gravação em volume normal (-21 a -25 dBFS nos testes) segue como está.
+  const VOLUME_BAIXO = -35, VOLUME_ALVO = -20, SEM_SOM = -80;   // dBFS
+  const amplitude = db => 10 ** (db / 20);
+  function ganhoDeVolume(pcm) {
+    const passo = SR / 10, niveis = [], picos = [];
+    for (let i = 0; i + passo <= pcm.length; i += passo) {
+      let e = 0, p = 0;
+      for (let k = i; k < i + passo; k++) { e += pcm[k] ** 2; p = Math.max(p, Math.abs(pcm[k])); }
+      niveis.push(Math.sqrt(e / passo)); picos.push(p);
+    }
+    const quantil = (l, q) => l.sort((a, b) => a - b)[Math.floor((l.length - 1) * q)] ?? 0;
+    const fala = quantil(niveis, 0.95);
+    if (fala < amplitude(SEM_SOM) || fala >= amplitude(VOLUME_BAIXO)) return 1;
+    return Math.max(1, Math.min(amplitude(VOLUME_ALVO) / fala, 1 / quantil(picos, 0.995)));
+  }
+
+  async function pedirGreenPT(wav, c, diar) {
     const url = new URL('https://api.greenpt.ai/v1/listen');
     url.search = new URLSearchParams({ model: c.model, language: c.lang || 'multi', punctuate: 'true' });
     // Os falantes do serviço são a reserva para quando a diarização local falha.
-    if (c.diar) url.searchParams.set('diarize_model', 'v2');
-    prog('asr', 'Transcrevendo com GreenPT', 5);
+    if (diar) url.searchParams.set('diarize_model', 'v2');
     // Só as amostras de áudio, sem nome, vídeo ou metadados do arquivo original.
-    const j = await enviarAudio(url, c.key, pcmToWav(audio), 'audio/wav', 'Token');
+    const j = await enviarAudio(url, c.key, wav, 'audio/wav', 'Token');
     const alt = j.results?.channels?.[0]?.alternatives?.[0];
     if (typeof alt?.transcript !== 'string') throw new Error('Resposta inesperada do GreenPT.');
     // Alguns resultados trazem pontuação apenas na transcrição completa.
@@ -172,9 +190,71 @@ self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, me
     const words = (alt.words ?? []).map((w, i) => ({
       text: ' ' + (w.punctuated_word || (alinhado && tokens[i]) || w.word || '').trim(),
       timestamp: [w.start, w.end],
-      speaker: c.diar && Number.isInteger(w.speaker) ? 'SPEAKER_' + (w.speaker + 1) : null
+      speaker: diar && Number.isInteger(w.speaker) ? 'SPEAKER_' + (w.speaker + 1) : null
     }));
     return { words, text: alt.transcript };
+  }
+
+  async function greenPT(audio, c) {
+    prog('asr', 'Transcrevendo com GreenPT', 5);
+    const ganho = ganhoDeVolume(audio);
+    if (ganho > 1) log(`O volume da gravação está muito baixo. A cópia enviada ao GreenPT foi amplificada em ${(20 * Math.log10(ganho)).toFixed(0)} dB, e o seu arquivo não muda.`);
+    return pedirGreenPT(pcmToWav(audio, ganho), c, c.diar);
+  }
+
+  // O GreenPT pula frases inteiras sem avisar, mais em áudio com ruído e eco. Os trechos em que a
+  // separação de falantes ouviu voz e não veio palavra voltam ao serviço num pedido só, um atrás
+  // do outro. Medido em 25/12/2026 em 1 hora de áudio: as palavras que faltam caem de 7,1% para
+  // 4,1%, com 217 s reenviados. Cada trecho é reenviado uma vez, até o teto de custo.
+  const PULADO_MIN = 2.5, MARGEM = 1, SILENCIO = 1;  // segundos
+  const TETO_REENVIO = 0.25, TETO_MIN = 60;          // parcela da duração, com piso em segundos
+  async function recuperarPulados(audio, c, words, pulados) {
+    const dur = audio.length / SR, blocos = [];
+    let saldo = Math.max(TETO_MIN, dur * TETO_REENVIO);
+    for (const p of pulados.filter(p => p.fala >= PULADO_MIN).sort((a, b) => b.fala - a.fala)) {
+      const antes = words.filter(w => w.timestamp[0] <= p.start).slice(-6);
+      const depois = words.filter(w => w.timestamp[0] >= p.end).slice(0, 6);
+      // A última palavra pode vir esticada por cima do buraco, então ela conta até 1 s.
+      const [s, e] = antes.at(-1)?.timestamp ?? [0, 0];
+      const ini = Math.min(e, s + 1), a = Math.max(0, ini - MARGEM), b = Math.min(dur, p.end + MARGEM);
+      if (b - a + SILENCIO > saldo) continue;
+      saldo -= b - a + SILENCIO;
+      blocos.push({ a, b, ini, fim: p.end, antes, depois });
+    }
+    if (!blocos.length) return null;
+    prog('asr', 'Reenviando trechos pulados', 90, `${blocos.length} de ${fmtDur(dur)}`);
+    blocos.sort((x, y) => x.a - y.a);
+    let total = 0;
+    for (const x of blocos) { x.t = total / SR; x.pcm = audio.subarray(Math.round(x.a * SR), Math.round(x.b * SR)); total += x.pcm.length + SILENCIO * SR; }
+    const junto = new Float32Array(total);
+    for (const x of blocos) {
+      const ganho = ganhoDeVolume(x.pcm), o = Math.round(x.t * SR);
+      for (let i = 0; i < x.pcm.length; i++) junto[o + i] = Math.max(-1, Math.min(1, x.pcm[i] * ganho));
+    }
+    const { words: ouvidas } = await pedirGreenPT(pcmToWav(junto), c, false);
+
+    const chave = w => w.text.normalize('NFD').replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
+    const iguais = (xs, ys) => xs.length === ys.length && xs.every((x, i) => chave(x) === chave(ys[i]));
+    const meio = w => (w.timestamp[0] + w.timestamp[1]) / 2;
+    const novas = [];
+    for (const { a, b, t, ini, fim, antes, depois } of blocos) {
+      let q = ouvidas.filter(w => meio(w) >= t && meio(w) < t + b - a)
+        .map(w => ({ ...w, timestamp: w.timestamp.map(x => x - t + a) }));
+      // A margem repete as palavras vizinhas, e elas já estão no texto. Até duas palavras a mais
+      // na ponta ainda contam como repetição.
+      for (let n = Math.min(5, q.length); n > 0; n--) {
+        const i = [0, 1, 2].find(i => i + n <= q.length && iguais(antes.slice(-n), q.slice(i, i + n)));
+        if (i != null) { q = q.slice(i + n); break; }
+      }
+      for (let n = Math.min(5, q.length); n > 0; n--) {
+        const i = [0, 1, 2].find(i => i + n <= q.length && iguais(depois.slice(0, n), q.slice(q.length - i - n, q.length - i)));
+        if (i != null) { q = q.slice(0, q.length - i - n); break; }
+      }
+      const ocupado = m => [...antes, ...depois].some(({ timestamp: [s, e] }) => s <= m && m <= Math.min(e, s + 0.8));
+      novas.push(...q.filter(w => meio(w) >= ini - 0.3 && meio(w) <= fim + 0.1 && !ocupado(meio(w))));
+    }
+    return { novas, trechos: blocos.length, segundos: total / SR,
+      words: [...words, ...novas].sort((x, y) => x.timestamp[0] - y.timestamp[0]) };
   }
 
   // Trechos curtos evitam o limite de tempo do provedor. Prefira pausas perto do corte.
@@ -272,5 +352,5 @@ self.criarTranscricao = ({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, me
     return out;
   }
 
-  return { loadASR, localTranscribe, greenPT, openRouter, ApiError, loopScore, LOOP_MIN, dropLoops };
+  return { loadASR, localTranscribe, greenPT, recuperarPulados, openRouter, ApiError, loopScore, LOOP_MIN, dropLoops };
 };

@@ -50,7 +50,7 @@ self.criarDiarizacao = ({ SR, lib, mkProgress, log, prog, fmt, yield_ }) => {
   // O casamento também deixa o rótulo local coerente ao longo do arquivo, mas isso NÃO
   // substitui a identidade global: a cadeia se apoia em 5s de sobreposição por vez e
   // não sobrevive a quem fala só no começo e volta no fim. Identidade global continua
-  // vindo do embedding de voz e de agrupar(), como no pyannote.
+  // vindo do embedding de voz e do agrupamento, como no pyannote.
   const SEG_W = 10 * SR;                             // janela de segmentação (tamanho de treino)
   const SEG_RF = 991, SEG_HOP = 270;                 // campo receptivo e passo do modelo, em amostras
   const SEG_F = Math.floor((SEG_W - SEG_RF) / SEG_HOP) + 1;   // 589 frames para 10s
@@ -237,71 +237,107 @@ self.criarDiarizacao = ({ SR, lib, mkProgress, log, prog, fmt, yield_ }) => {
 
     prog('diar', 'Agrupando locutores', 97);
     await yield_();
-    const lab = agrupar(embs, nspk);
+    const arvore = montarArvore(embs);
 
-    // cada trecho fica com o locutor que domina as suas janelas, por tempo
-    const votos = segs.map(() => ({}));
-    janelas.forEach((j, i) => { votos[j.si][lab[i]] = (votos[j.si][lab[i]] ?? 0) + j.w; });
-    segs.forEach((s, si) => {
-      const v = votos[si], ks = Object.keys(v);
-      if (ks.length) s.label = `SPEAKER_${+ks.reduce((a, b) => v[a] >= v[b] ? a : b) + 1}`;
-    });
-
-    // Trecho curto não entra no agrupamento, mas tem voz: vai para a pessoa mais parecida.
-    // Herdar o vizinho errava justamente a resposta de uma palavra, em que o vizinho é quem
-    // perguntou. Medido em 22/12/2026 com 11 trechos curtos: 4 certos herdando, 10 assim.
-    // Se outro trecho cobre o curto inteiro, quem fala ali é outra pessoa ("Aham").
-    const comLabel = segs.filter(s => s.label);
-    const centros = new Map();
-    lab.forEach((k, i) => {
-      const id = `SPEAKER_${k + 1}`;
-      if (!centros.has(id)) centros.set(id, new Float32Array(embs[i].length));
-      const c = centros.get(id);
-      for (let t = 0; t < c.length; t++) c[t] += embs[i][t];
-    });
-    centros.forEach(unitario);
-    for (const s of segs) {
-      if (s.label || s.end - s.start < MIN_CURTO) continue;
-      signal?.throwIfAborted();
-      const cobre = new Set(comLabel.filter(a => a.start <= s.start && a.end >= s.end).map(a => a.label));
-      const v = await vozDe(s.start - FOLGA_CURTO, s.end + FOLGA_CURTO);
-      let melhor = null, m = -Infinity;
-      for (const [id, c] of centros) {
-        if (cobre.has(id) && cobre.size < centros.size) continue;
-        let p = 0; for (let t = 0; t < c.length; t++) p += c[t] * v[t];
-        if (p > m) { m = p; melhor = id; }
-      }
-      s.label = melhor;
-    }
-    // menor que isso não dá para comparar: herda o vizinho mais próximo
-    for (const s of segs) {
-      if (s.label) continue;
-      let melhor = null, d = Infinity;
-      for (const a of comLabel) {
-        const dd = s.start > a.end ? s.start - a.end : a.start > s.end ? a.start - s.end : 0;
-        if (dd < d) { d = dd; melhor = a; }
-      }
-      s.label = melhor?.label ?? 'SPEAKER_1';
-    }
-    const nomes = new Set(segs.map(s => s.label));
-    let fOv = 0; for (let g = 0; g <= ultimoF; g++) if (ativo[g] > 1) fOv++;
-    log(`${segs.length} trechos de fala, ${janelas.length} janelas de voz, ${nomes.size} locutor(es).` +
-      (fOv ? ` Fala sobreposta em ${(fOv * SEG_HOP / SR).toFixed(1)}s (${(fOv / (ultimoF + 1) * 100).toFixed(1)}% do detectado), ` +
-             'que antes da marginalização do powerset era descartada.' : '') +
-      (sobrepostas ? ` ${sobrepostas} janela(s) de voz saíram de trecho sem áudio limpo e podem misturar vozes.` : ''));
     // Voz de uma frase, para buildTurns. Quando as janelas já calculadas que cabem nela cobrem
     // quase tudo, a média delas serve, e metade da conta é poupada. Com cobertura baixa não
     // serve: o Whisper estica o tempo das palavras e a janela pode ser só da outra pessoa.
+    // O que for calculado fica guardado, porque refazer a separação pergunta quase tudo de novo.
     const prontas = janelas.map((j, i) => ({ ini: j.mid - j.w / 2, fim: j.mid + j.w / 2, voz: embs[i] }));
+    const guardadas = new Map();
+    const vozGuardada = async (ini, fim) => {
+      const chave = ini + '|' + fim;
+      if (!guardadas.has(chave)) guardadas.set(chave, await vozDe(ini, fim));
+      return guardadas.get(chave);
+    };
     const daFrase = (ini, fim) => {
       const dentro = prontas.filter(j => j.ini >= ini - FOLGA_CURTO && j.fim <= fim + FOLGA_CURTO);
       const coberto = Math.max(...dentro.map(j => j.fim)) - Math.min(...dentro.map(j => j.ini));
       if (coberto >= (fim - ini) * COBERTURA_MIN)
         return unitario(dentro[0].voz.map((_, k) => dentro.reduce((s, j) => s + j.voz[k], 0)));
       const meio = (ini + fim) / 2;                  // o teto protege a memória se um item cobrir minutos
-      return vozDe(Math.max(ini, meio - VOZ_MAX / 2), Math.min(fim, meio + VOZ_MAX / 2));
+      return vozGuardada(Math.max(ini, meio - VOZ_MAX / 2), Math.min(fim, meio + VOZ_MAX / 2));
     };
-    segs.voz = { centros, daFrase };
+
+    // Decide quem é quem e escreve o rótulo em cada trecho. Pode ser chamada de novo com outro
+    // número de falantes ou com exemplos corrigidos na tela, [{ start, end, speaker }]: as
+    // vozes e a árvore de fusões já estão prontas, e nada é transcrito outra vez.
+    const conhecidas = new Map();                    // pessoa → janelas dela na última separação em que apareceu
+    const separar = async (k, exemplos = []) => {
+      const lab = cortar(arvore, embs, k);
+      const apontadas = exemplos.map(x => janelas.flatMap((j, i) => j.mid >= x.start && j.mid <= x.end ? [i] : []));
+      // Quem acabou de ser criado na tela também conta, senão um grupo novo poderia pegar o nome dele.
+      const novas = new Set(exemplos.map(x => x.speaker).filter(id => !conhecidas.has(id)));
+      for (const id of novas) conhecidas.set(id, new Set(exemplos.flatMap((x, n) => x.speaker === id ? apontadas[n] : [])));
+      const ids = nomear(lab, conhecidas, new Set([...segs.map(s => s.label), ...exemplos.map(x => x.speaker)]));
+      const presas = new Map(), avulsas = [];
+      for (const [n, x] of exemplos.entries()) {
+        let g = ids.indexOf(x.speaker);
+        if (g < 0) g = ids.push(x.speaker) - 1;
+        for (const i of apontadas[n]) presas.set(i, g);
+        if (!apontadas[n].length && x.end - x.start >= MIN_CURTO)
+          avulsas.push({ g, voz: await daFrase(x.start, x.end) });
+      }
+      if (exemplos.length) calibrar(embs, lab, presas, avulsas);
+      ids.forEach((id, g) => {
+        const minhas = new Set(lab.flatMap((l, i) => l === g ? [i] : []));
+        if (minhas.size) conhecidas.set(id, minhas);
+      });
+
+      // cada trecho fica com o locutor que domina as suas janelas, por tempo
+      const votos = segs.map(() => ({}));
+      janelas.forEach((j, i) => { votos[j.si][lab[i]] = (votos[j.si][lab[i]] ?? 0) + j.w; });
+      segs.forEach((s, si) => {
+        const v = votos[si], ks = Object.keys(v);
+        s.label = ks.length ? ids[ks.reduce((a, b) => v[a] >= v[b] ? a : b)] : null;
+      });
+
+      // Trecho curto não entra no agrupamento, mas tem voz: vai para a pessoa mais parecida.
+      // Herdar o vizinho errava justamente a resposta de uma palavra, em que o vizinho é quem
+      // perguntou. Medido em 22/12/2026 com 11 trechos curtos: 4 certos herdando, 10 assim.
+      // Se outro trecho cobre o curto inteiro, quem fala ali é outra pessoa ("Aham").
+      const comLabel = segs.filter(s => s.label);
+      const centros = new Map();
+      for (const { g, voz } of [...lab.map((g, i) => ({ g, voz: embs[i] })), ...avulsas]) {
+        const id = ids[g];
+        if (!centros.has(id)) centros.set(id, new Float32Array(voz.length));
+        const c = centros.get(id);
+        for (let t = 0; t < c.length; t++) c[t] += voz[t];
+      }
+      centros.forEach(unitario);
+      for (const s of segs) {
+        if (s.label || s.end - s.start < MIN_CURTO) continue;
+        signal?.throwIfAborted();
+        const cobre = new Set(comLabel.filter(a => a.start <= s.start && a.end >= s.end).map(a => a.label));
+        const v = await vozGuardada(s.start - FOLGA_CURTO, s.end + FOLGA_CURTO);
+        let melhor = null, m = -Infinity;
+        for (const [id, c] of centros) {
+          if (cobre.has(id) && cobre.size < centros.size) continue;
+          let p = 0; for (let t = 0; t < c.length; t++) p += c[t] * v[t];
+          if (p > m) { m = p; melhor = id; }
+        }
+        s.label = melhor;
+      }
+      // menor que isso não dá para comparar: herda o vizinho mais próximo
+      for (const s of segs) {
+        if (s.label) continue;
+        let melhor = null, d = Infinity;
+        for (const a of comLabel) {
+          const dd = s.start > a.end ? s.start - a.end : a.start > s.end ? a.start - s.end : 0;
+          if (dd < d) { d = dd; melhor = a; }
+        }
+        s.label = melhor?.label ?? 'SPEAKER_1';
+      }
+      segs.voz = { centros, daFrase, separar };
+    };
+    await separar(nspk);
+
+    const nomes = new Set(segs.map(s => s.label));
+    let fOv = 0; for (let g = 0; g <= ultimoF; g++) if (ativo[g] > 1) fOv++;
+    log(`${segs.length} trechos de fala, ${janelas.length} janelas de voz, ${nomes.size} locutor(es).` +
+      (fOv ? ` Fala sobreposta em ${(fOv * SEG_HOP / SR).toFixed(1)}s (${(fOv / (ultimoF + 1) * 100).toFixed(1)}% do detectado), ` +
+             'que antes da marginalização do powerset era descartada.' : '') +
+      (sobrepostas ? ` ${sobrepostas} janela(s) de voz saíram de trecho sem áudio limpo e podem misturar vozes.` : ''));
     prog('diar', 'Diarização concluída', 100);
     return segs;
   }
@@ -323,11 +359,13 @@ self.criarDiarizacao = ({ SR, lib, mkProgress, log, prog, fmt, yield_ }) => {
   // pyannote sem alteração.
   const CLUST = { threshold: 1.15, minSize: 12 };
 
-  function agrupar(vs, forcedK) {
-    const n = vs.length, dim = vs[0].length;
-    if (n <= 1) return new Array(n).fill(0);
+  const dEuc = (a, b) => { let s = 0; for (let t = 0; t < a.length; t++) { const d = a[t] - b[t]; s += d * d; } return Math.sqrt(s); };
+
+  // A árvore de fusões não depende do número de falantes. É a parte cara, 6 a 9 s para uma
+  // hora de áudio, e guardada ela deixa a troca de 2 para 3 falantes imediata.
+  function montarArvore(vs) {
+    const n = vs.length;
     const minSize = Math.min(CLUST.minSize, Math.max(1, Math.round(0.1 * n)));
-    const dEuc = (a, b) => { let s = 0; for (let t = 0; t < dim; t++) { const d = a[t] - b[t]; s += d * d; } return Math.sqrt(s); };
 
     // Uma passagem de average linkage (UPGMA) até o fim, guardando a ordem das fusões,
     // a distância de cada uma e quantos grupos GRANDES restaram. Depois escolhe onde
@@ -354,7 +392,12 @@ self.criarDiarizacao = ({ SR, lib, mkProgress, log, prog, fmt, yield_ }) => {
       if (cont[bi] >= minSize) qGrandes++;
       fusoes.push({ bi, bj, d: melhor, grandes: qGrandes });
     }
+    return { fusoes, minSize };
+  }
 
+  // Grupo de cada vetor, de 0 em diante, com K grupos ou, sem K, no limiar.
+  function cortar({ fusoes, minSize }, vs, forcedK) {
+    const n = vs.length, dim = vs[0].length;
     let corte = -1;                                  // índice da última fusão aplicada
     if (forcedK) {
       for (let t = 0; t < fusoes.length; t++) if (fusoes[t].grandes === forcedK) corte = t;
@@ -388,6 +431,58 @@ self.criarDiarizacao = ({ SR, lib, mkProgress, log, prog, fmt, yield_ }) => {
       let melhor = Infinity, bk = 0;
       cg.forEach((c, k) => { const d = dEuc(vs[i], c); if (d < melhor) { melhor = d; bk = k; } });
       return bk;
+    });
+  }
+
+  // Corrige os grupos com as vozes que alguém apontou na tela. Quem já tinha grupo soma os
+  // exemplos a ele, e quem é novo começa só pelos exemplos. Depois cada janela vai para a voz
+  // com quem mais se parece, em média, até ninguém mudar de lugar. A média não é normalizada:
+  // um exemplo solto tem mais ruído que um grupo grande, e normalizar os dois faria o grupo
+  // grande ganhar sempre.
+  function calibrar(vs, lab, presas, avulsas) {
+    presas.forEach((g, i) => { lab[i] = g; });
+    const total = Math.max(...lab, ...avulsas.map(x => x.g)) + 1;
+    const media = lista => {
+      if (!lista.length) return null;                // grupo que perdeu todas as janelas não volta
+      const m = new Float64Array(vs[0].length);
+      for (const v of lista) for (let t = 0; t < m.length; t++) m[t] += v[t] / lista.length;
+      return m;
+    };
+    const perto = (a, b) => { let p = 0; for (let t = 0; t < a.length; t++) p += a[t] * b[t]; return p; };
+    const perfilDe = g => media([...vs.filter((_, i) => lab[i] === g), ...avulsas.filter(x => x.g === g).map(x => x.voz)]);
+    let perfis = Array.from({ length: total }, (_, g) => perfilDe(g));
+    for (let volta = 0, mudou = true; mudou && volta < 20; volta++) {
+      mudou = false;
+      vs.forEach((v, i) => {
+        if (presas.has(i)) return;
+        let melhor = -Infinity, bg = lab[i];
+        perfis.forEach((p, g) => { const x = p ? perto(v, p) : -Infinity; if (x > melhor) { melhor = x; bg = g; } });
+        if (bg !== lab[i]) { lab[i] = bg; mudou = true; }
+      });
+      perfis = perfis.map((_, g) => perfilDe(g));
+    }
+  }
+
+  // Dá nome aos grupos de uma nova separação. Cada grupo herda a pessoa com quem mais coincide,
+  // para o nome que alguém escreveu na tela continuar na mesma voz quando o número muda. Só
+  // herda quem tem a maioria das janelas em comum, de um lado ou do outro. Quem está na tela ou
+  // foi apontado numa correção passa na frente de quem só existiu numa tentativa anterior.
+  function nomear(lab, conhecidas, atuais) {
+    const grupos = Array.from({ length: Math.max(...lab) + 1 }, () => new Set());
+    lab.forEach((g, i) => grupos[g].add(i));
+    const pares = [];
+    grupos.forEach((meu, g) => conhecidas.forEach((dela, id) => {
+      let comum = 0; for (const i of meu) if (dela.has(i)) comum++;
+      if (comum * 2 > Math.min(meu.size, dela.size)) pares.push({ g, id, p: atuais.has(id) + comum / (meu.size + dela.size - comum) });
+    }));
+    const ids = [], usados = new Set();
+    for (const { g, id } of pares.sort((a, b) => b.p - a.p))
+      if (!ids[g] && !usados.has(id)) { ids[g] = id; usados.add(id); }
+    let n = 1;
+    return grupos.map((_, g) => {
+      if (ids[g]) return ids[g];
+      while (conhecidas.has('SPEAKER_' + n)) n++;
+      return 'SPEAKER_' + n++;
     });
   }
 
@@ -504,7 +599,10 @@ self.criarDiarizacao = ({ SR, lib, mkProgress, log, prog, fmt, yield_ }) => {
     prog('diar', 'Diarização concluída', 100);
   }
 
-  async function buildTurns(words, segments) {
+  // Cada turno leva as suas frases, e turno e frase levam o número da primeira e da última
+  // palavra em `de` e `ate`. As falas corrigidas na tela voltam em `fixas` com essa mesma
+  // numeração, e nenhuma conta passa por cima delas.
+  async function buildTurns(words, segments, fixas = []) {
     const { ws, semTempo, foraDeOrdem } = preencherTempos(words);
     if (semTempo) log(`${semTempo} palavras vieram sem marcação de tempo do modelo e foram posicionadas por ` +
       'interpolação. Se forem muitas, os tempos dessas partes são aproximados.', 'warn');
@@ -513,14 +611,18 @@ self.criarDiarizacao = ({ SR, lib, mkProgress, log, prog, fmt, yield_ }) => {
     // O texto já está pronto e pode ter custado dinheiro: se a conferência falhar, valem os trechos.
     if (segments?.length) try { await atribuirFalantes(ws, segments); }
     catch (e) { log(`A conferência da voz de cada frase falhou e ficaram os falantes dos trechos. (${e.message})`, 'warn'); }
+    for (const f of fixas) for (let i = f.de; i <= f.ate; i++) ws[i].speaker = f.speaker;
     const turns = [];
-    for (const w of ws) {
+    for (const [i, w] of ws.entries()) {
       const s = w.s, e = w.e, spk = w.speaker ?? null;
-      const last = turns.at(-1);
+      const last = turns.at(-1), frase = { de: i, ate: i, start: s, end: e ?? s, text: w.text };
       const gap = last ? s - last.end : 0, len = last ? s - last.start : 0;
       if (last && last.speaker === spk && gap < 1.2 && len < 45 && !(len > 25 && gap > 0.4)) {
-        last.text += w.text; last.end = Math.max(last.end, e ?? s);
-      } else turns.push({ speaker: spk, start: s, end: e ?? s, text: w.text.trimStart() });
+        last.text += w.text; last.end = Math.max(last.end, e ?? s); last.ate = i;
+        const f = last.frases.at(-1);
+        if (FIM_FRASE.test(f.text.trim())) last.frases.push(frase);
+        else { f.text += w.text; f.end = Math.max(f.end, e ?? s); f.ate = i; }
+      } else turns.push({ speaker: spk, start: s, end: e ?? s, text: w.text.trimStart(), de: i, ate: i, frases: [frase] });
     }
     return turns;
   }

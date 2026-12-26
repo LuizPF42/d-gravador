@@ -73,6 +73,9 @@ const MB = n => (n / 1048576).toFixed(0) + 'MB';
 const yield_ = () => new Promise(r => setTimeout(r, 0));
 
 let audio = null;
+// Palavras e vozes da última transcrição, para refazer a separação de falantes sem transcrever
+// de novo. As vozes seguram o áudio, então um arquivo novo ou outra execução solta tudo.
+let sessao = null;
 
 // Um agregador de download por canal: com ASR e diarizador carregando ao mesmo
 // tempo, um Map compartilhado misturaria os dois números.
@@ -91,7 +94,7 @@ function mkProgress(canal) {
 
 const { loadDiarizer, diarize, buildTurns } =
   self.criarDiarizacao({ SR, lib, mkProgress, log, prog, fmt, yield_ });
-const { loadASR, localTranscribe, greenPT, openRouter, ApiError, loopScore, LOOP_MIN, dropLoops } =
+const { loadASR, localTranscribe, greenPT, recuperarPulados, openRouter, ApiError, loopScore, LOOP_MIN, dropLoops } =
   self.criarTranscricao({ SR, lib, mkProgress, log, prog, live, fmt, fmtDur, memoria });
 
 function friendly(e) {
@@ -126,6 +129,7 @@ function unirTrechos(trechos) {
   }
   return out;
 }
+const somaTempo = trechos => trechos.reduce((s, t) => s + t.end - t.start, 0);
 // Tempo em comum entre duas listas já unidas.
 const tempoComum = (as, bs) => as.reduce((s, a) => s + bs.reduce((t, b) =>
   t + Math.max(0, Math.min(a.end, b.end) - Math.max(a.start, b.start)), 0), 0);
@@ -144,13 +148,36 @@ function falaSemPalavras(words, segments, duration) {
   for (let i = 1; i < marcos.length; i++) {
     const [a, b] = [marcos[i - 1], marcos[i]];
     const fala = tempoComum(voz, [{ start: a, end: b }]);
-    if (fala >= FALA_MUDA_S) achados.push({ start: a, end: b });
+    if (fala >= FALA_MUDA_S) achados.push({ start: a, end: b, fala });
   }
   return achados;
 }
 
+const conferirIdioma = c => {
+  if (!c.lang || c.tagarela) return 'Confira se a gravação está audível.';
+  const nome = new Intl.DisplayNames('pt-BR', { type: 'language' }).of(c.lang);
+  return `Confira se a gravação está mesmo em ${nome}. Se não estiver, troque o idioma no passo 2 ou use a detecção automática.`;
+};
+
+// Pede de novo ao GreenPT só os trechos com voz e sem palavra. O texto que já veio foi pago:
+// se o reenvio falhar, ele fica como está, e os trechos aparecem no aviso do fim.
+async function completar(c, res, segments, duration, contarTempo) {
+  const t = performance.now();
+  try {
+    const r = await recuperarPulados(audio, c, res.words, falaSemPalavras(res.words, segments, duration));
+    if (!r) return res;
+    log(`O GreenPT pulou ${r.trechos} trecho(s) com voz. Eles foram reenviados, ${fmtDur(r.segundos)} de áudio ao todo, ` +
+        `e ${r.novas.length} palavras entraram no texto.`);
+    return { words: r.words, text: res.text + r.novas.map(w => w.text).join('') };
+  } catch (e) {
+    log(`Os trechos pulados pelo GreenPT não puderam ser reenviados. ${friendly(e)}`, 'warn');
+    return res;
+  } finally { contarTempo((performance.now() - t) / 1000); }
+}
+
 // ---- execução ----------------------------------------------------------------
 async function run(c) {
+  sessao = null;
   const envio = new AbortController();
   const t0 = performance.now(), duration = audio.length / SR;
   let tDiar = 0, tAsr = 0;
@@ -185,18 +212,24 @@ async function run(c) {
       log((c.engine === 'greenpt'
         ? 'A separação de falantes neste dispositivo falhou e foram usados os falantes do GreenPT. '
         : 'A separação de falantes falhou e a transcrição foi mantida sem falantes. ') + friendly(diarResult.reason), 'err');
-    const segments = diarResult.value ?? null, res = asrResult.value;
+    const segments = diarResult.value ?? null;
+    let res = asrResult.value;
+    if (c.engine === 'greenpt' && segments) res = await completar(c, res, segments, duration, s => { tAsr += s; });
 
     let turns, texto = res.text;
     if (c.engine === 'greenpt' && !res.text.trim()) {
       turns = [];
-      log('Nenhuma fala identificada.', 'warn');
+      const fala = segments ? somaTempo(unirTrechos(segments)) : 0;
+      log(fala >= FALA_MUDA_S
+        ? `O GreenPT não devolveu texto, mas há ${fmtDur(fala)} de voz neste áudio. ${conferirIdioma(c)}`
+        : `Nenhuma fala identificada.${segments ? '' : ' ' + conferirIdioma(c)}`, 'warn');
     } else if (res.words?.length) {
       const limpo = c.engine === 'local' && !c.tagarela ? dropLoops(res.words) : res.words;
       if (limpo.length < res.words.length)
         log(`${res.words.length - limpo.length} palavras removidas por repetição degenerada do modelo.`, 'warn');
       const t = performance.now();
       turns = await buildTurns(limpo, segments);     // com diarização, confere a voz de cada frase
+      if (segments?.voz) sessao = { words: limpo, segments };
       if (segments) tDiar += (performance.now() - t) / 1000;
       texto = limpo.map(w => w.text).join('').trim() || texto;
       if (c.engine === 'greenpt' && c.diar && turns.every(t => t.speaker == null))
@@ -234,7 +267,7 @@ async function run(c) {
     const FOLGA_S = 0.25;
     const voz = segments?.length ? unirTrechos(segments) : null;
     const base = voz ?? [{ start: 0, end: duration }];
-    const total = base.reduce((s, v) => s + v.end - v.start, 0);
+    const total = somaTempo(base);
     const coberto = tempoComum(base, unirTrechos(!voz ? turns :
       turns.map(t => ({ start: t.start - FOLGA_S, end: t.end + FOLGA_S }))));
     const cobTempo = total > 0 ? Math.min(1, coberto / total) : 1;
@@ -250,7 +283,8 @@ async function run(c) {
     const cobertura = Math.min(cobPalavras, cobTempo, cobVoz);
     if (omitidos.length)
       log(`Há voz sem texto correspondente em ${omitidos.map(o => `${fmt(o.start)}–${fmt(o.end)}`).join(', ')}. ` +
-          'O modelo pode ter pulado frases. Ouça esses trechos e compare com outro modelo.', 'warn');
+          'O modelo pode ter pulado frases. Ouça esses trechos e compare com outro modelo.' +
+          (cobVoz < 0.5 ? ' Falta mais da metade da voz. ' + conferirIdioma(c) : ''), 'warn');
 
     const l = loopScore(texto);
     if (l && l.r >= LOOP_MIN)
@@ -259,7 +293,7 @@ async function run(c) {
             ? (c.device === 'webgpu' ? ' Tente de novo com o backend WASM (CPU).' : ' Compare este trecho com outro modelo.')
             : ' Tente outro modelo no provedor.'), 'warn');
 
-    post({ t: 'ok', turns, texto, duration, secs: (performance.now() - t0) / 1000, tDiar, tAsr, cobertura });
+    post({ t: 'ok', turns, texto, duration, secs: (performance.now() - t0) / 1000, tDiar, tAsr, cobertura, separavel: !!sessao });
   } catch (e) {
     envio.abort();
     const dica = c.tagarela ? (c.device === 'webgpu' ? ' Tente executar o TAGARELA em WASM (CPU).' :
@@ -268,8 +302,19 @@ async function run(c) {
   }
 }
 
+// Outro número de falantes, ou falas corrigidas na tela. Nada é transcrito nem enviado.
+async function refazerFalantes({ nspk, fixas }) {
+  try {
+    if (!sessao) throw new Error('As vozes desta transcrição já saíram da memória. Transcreva de novo para mudar a separação.');
+    const { words, segments } = sessao;
+    await segments.voz.separar(nspk, fixas);
+    post({ t: 'falantes', turns: await buildTurns(words, segments, fixas) });
+  } catch (e) { post({ t: 'falantes', erro: friendly(e) }); }
+}
+
 CANAL.receber(d => {
-  if (d.t === 'audio') { audio = d.pcm; return; }
+  if (d.t === 'audio') { audio = d.pcm; sessao = null; return; }
+  if (d.t === 'falantes') { refazerFalantes(d); return; }
   if (d.t === 'run') run(d.cfg);
 });
 post({ t: 'pronto', memoria: memoria() });

@@ -105,6 +105,19 @@ details[open] > summary { margin-bottom:10px; }
 .turn:first-child { border-top:0; }
 button.spk { background:none; border:0; padding:0; font-weight:700; font-size:13px; text-align:left; }
 .ts { color:var(--mut); font:11px ui-monospace,monospace; }
+#falantes { margin-bottom:14px; padding-bottom:14px; border-bottom:1px solid var(--bd); }
+#falantes-opcoes { gap:6px; }
+#falantes-opcoes button, .editor button { padding:5px 12px; font-size:13px; }
+#falantes-opcoes button[aria-pressed=true] { background:var(--acc); color:var(--acc-fg); opacity:1; }
+#falantes-tempo { margin-top:10px; }
+#falantes-correcoes { margin-top:12px; }
+#falantes-correcoes[hidden] { display:none; }
+.editor { margin-top:10px; padding:12px 14px; border:1px solid var(--bd); border-radius:6px; background:#fafaf9; }
+.frase { cursor:pointer; border-radius:3px; text-decoration:underline dotted var(--mut); text-underline-offset:3px; }
+.frase[aria-pressed=true] { background:var(--acc); color:var(--acc-fg); text-decoration:none; }
+.editor .row { gap:8px; margin-top:6px; }
+.editor .row + .kv { margin-top:14px; }
+.editor input[type=text] { flex:1; min-width:140px; max-width:280px; padding:5px 10px; }
 .warn { color:var(--warn); } .err { color:var(--err); }
 .drop { border:1.5px dashed var(--bd); border-radius:8px; padding:26px; text-align:center; color:var(--mut); }
 .drop.over { border-color:var(--acc); color:var(--fg); }

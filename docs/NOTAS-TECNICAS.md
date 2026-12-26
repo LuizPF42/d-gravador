@@ -55,7 +55,7 @@ Três motores
 - **O casamento vale sozinho, e foi medido com controle** (02/09/2026, logits sintéticos com verdade conhecida — A em 0–12s, B em 13–24s, eixo de locutores rotacionado a cada janela de propósito). Com casamento: 2 trechos, fronteiras a **0,03s** da verdade. Com a busca desativada: **4 trechos**, rótulos alternando na mesma pessoa, e o início de B escorregando de 13,01s para **14,97s** — quase 2s de fala apagados na emenda, porque a fusão desalinhada mediou a probabilidade de B com o silêncio de A e derrubou abaixo do limiar. É a mesma família do problema de perda em fronteira de janela que aparece na transcrição.
 - Binarização por **histerese** (entra em 0,5, sai em 0,35 = limiar − 0,15), como o `_find_segments` do pyannote, para não picar o trecho a cada oscilação em volta do limiar.
 - **Fala sobreposta não entra no embedding.** É consequência obrigatória da marginalização: dois trechos passam a cobrir o mesmo tempo, e um recorte dali misturaria duas vozes num vetor só, que é exatamente o que envenena a clusterização. Mesma regra do `exclude_overlap` do pyannote (`clean_frames = soma < 2`), com o mesmo fallback de usar o trecho inteiro quando não sobra nada limpo — e o log avisa quantas janelas caíram no fallback, porque a atribuição de locutor delas é menos confiável.
-- Identidade global continua vindo de `wespeaker-voxceleb-resnet34-LM` e de `agrupar()`. **O casamento por permutação NÃO substitui isso**: a cadeia se apoia em 5s de sobreposição por vez e não sobrevive a quem fala só no começo e volta no fim. No `onnx-asr` esse casamento serve para VAD, onde identidade não importa; aqui ele serve para a fusão ser correta e para o rótulo local ser um prior utilizável.
+- Identidade global continua vindo de `wespeaker-voxceleb-resnet34-LM` e de `montarArvore()` com `cortar()`. **O casamento por permutação NÃO substitui isso**: a cadeia se apoia em 5s de sobreposição por vez e não sobrevive a quem fala só no começo e volta no fim. No `onnx-asr` esse casamento serve para VAD, onde identidade não importa; aqui ele serve para a fusão ser correta e para o rótulo local ser um prior utilizável.
 - **O falante é decidido por frase, em `atribuirFalantes()`** (25/12/2026). Substitui o desempate por probabilidade média do trecho (`conf`) e a regra da palavra antes da pausa, de 22/12/2026.
   1. *Pelos trechos.* Cada palavra vota em quem tem mais probabilidade somada naquele intervalo (`forca()`). A média do trecho inteiro mandava uma fala curta, dentro do trecho longo de outra pessoa, para a pessoa errada. Dentro da frase, trocar de falante custa 1,5 palavra, então uma palavra adiantada ou esticada não leva a frase com ela.
   2. *Pela voz.* O pyannote às vezes junta uma pergunta curta à fala vizinha, e aí o trecho está errado. A voz da frase é comparada com o centro de cada pessoa e vence se a semelhança cosseno for de 0,3 ou mais, com folga de 0,1 sobre a segunda. Fora disso fica o passo 1.
@@ -67,7 +67,7 @@ Três motores
 
 - **CMN não é o que explica o limiar** (verificado em 02/09/2026, hipótese descartada). O `onnx-asr` subtrai a média por banda fora do grafo (`features -= features.mean(axis=1)`), o que sugeria que aqui faltasse. Não falta: o `WeSpeakerFeatureExtractor` do transformers.js já faz essa subtração, e o `fbank_centering_span` do `onnx-community/wespeaker-voxceleb-resnet34-LM` é `null`, que é o que liga esse branch. A diferença de limiar continua sendo o recorte cru contra a máscara de ativação.
 - **Máscara de ativação no embedding não é portável como está.** O pyannote extrai um embedding por (janela × locutor local) passando a máscara de frames como `weights` para o **pooling dentro do modelo** (`speaker_diarization.py`, `get_embeddings`). O grafo ONNX do wespeaker não tem entrada de pesos — só `feats` → `embs` — então pooling ponderado não existe por aqui. Aproximações possíveis (zerar as amostras inativas, ou concatenar só as ativas) não são o mesmo cálculo e precisam ser medidas contra os 4 casos antes de valerem algo. **É este o item que resta para tentar herdar o `threshold: 0.7045` oficial**, não a clusterização.
-- **A clusterização já É o pyannote, e isso foi confirmado lendo o upstream.** `pyannote/audio/pipelines/clustering.py` importa só `numpy`, `scipy` e `sklearn` — zero torch, zero CUDA — e o `AgglomerativeClustering.cluster()` de lá faz exatamente o que `agrupar()` faz: mesma heurística de `min_cluster_size` (`min(12, max(1, round(0.1*n)))`), unit-norm para tratar cosseno como euclidiano, corte no limiar, separação entre grupos grandes e pequenos, busca de iteração quando K é informado, e reatribuição dos pequenos ao centróide grande mais próximo. Não há o que portar ali.
+- **A clusterização já É o pyannote, e isso foi confirmado lendo o upstream.** `pyannote/audio/pipelines/clustering.py` importa só `numpy`, `scipy` e `sklearn` — zero torch, zero CUDA — e o `AgglomerativeClustering.cluster()` de lá faz exatamente o que `montarArvore()` faz: mesma heurística de `min_cluster_size` (`min(12, max(1, round(0.1*n)))`), unit-norm para tratar cosseno como euclidiano, corte no limiar, separação entre grupos grandes e pequenos, busca de iteração quando K é informado, e reatribuição dos pequenos ao centróide grande mais próximo. Não há o que portar ali.
 - **Os parâmetros do `config.yaml` do pyannote não transferem.** Eles usam `method: centroid`, `threshold: 0.7045654963945799`, `min_cluster_size: 12`, mas extraem um embedding por locutor com máscara de ativação, enquanto aqui é recorte cru de áudio. Medido em 4 casos com verdade conhecida: centroid a 0,7045 acerta 3/4 e funde as duas vozes num clipe de 90s; average linkage acerta 4/4 num platô largo de 1,05 a 1,25, daí o **1,15** fixado. A mecânica deles (corte + `min_cluster_size` + reatribuição ao centróide grande mais próximo) transfere; os números não.
 - **Número de falantes informado é o caminho bom.** Numa entrevista o pesquisador sabe quantas pessoas falam, e aí o corte é determinístico: o app procura no dendrograma o ponto com exatamente K grupos **grandes** (≥ `min_cluster_size`). Contar grupos grandes, e não grupos vivos, é o que impede um punhado de outliers de ocupar o lugar de um locutor — cortar em "K clusters vivos" devolvia `[395,153,6]` onde o certo era `[244,157,153]`. O automático existe como reserva e é um chute por limiar.
 
@@ -315,9 +315,44 @@ Número de falantes informado. Em automático, as vozes reais dão o mesmo resul
 - **Tempo:** a conferência levou 5,4 s em 3min35 de áudio, contra 19,3 s da diarização. Entra na estimativa como parte dela.
 - **O que ainda erra:** frase em que a pontuação junta duas pessoas, e fala sobreposta. Nas vozes reais, os cortes arbitrários deixam a pontuação pior que numa entrevista. Por outro lado, cada voz vem de uma gravação diferente, o que facilita a comparação.
 
+## Áudio longo no GreenPT medido em 25/12/2026
+
+Conversas montadas com leituras em português do MLS/LibriVox, com ruído, eco e silêncios longos. Chamadas reais ao green-s, com o idioma informado.
+
+| Áudio | Resposta em | Palavras que faltam | Trechos de fala pulados (2,5 s ou mais) | Falante errado: serviço | Falante errado: app |
+|---|---|---|---|---|---|
+| 1 h, 2 vozes, SNR de 20 dB | 27 s | 7,1% | 31, somando 203 s | 0,2% | 0,1% |
+| 1 h, 3 vozes, SNR de 13 dB, uma longe do microfone e 5 min com SNR de 2 dB | 28 s | 14,1% | 33, somando 391 s | 21,7% | 0,6% |
+| 2 h, 2 vozes, 230 MB | 73 s | 7,9% | 64, somando 460 s | 21,0% | não medido |
+
+- **Não houve limite de tamanho, laço de repetição, tempo desalinhado nem piora ao longo do áudio.** O defeito é a frase pulada, com confiança alta nas vizinhas.
+- **A causa é a qualidade do som, não a duração.** Os mesmos 10 minutos perderam 12,7% das palavras com ruído e eco e 3,6% sem eles. Um trecho de 3 minutos enviado sozinho perdeu mais do que dentro do arquivo de 1 hora.
+- **Volume.** Com a fala a -67 dBFS, faltaram 91% das palavras. Com o volume normalizado, 7,6%. `ganhoDeVolume()` só age abaixo de -35 dBFS. O ponto exato em que o serviço começa a perder texto não foi medido.
+- **Reenvio.** `recuperarPulados()` junta os trechos com 2,5 s ou mais de voz sem palavra, com 1 s de margem e 1 s de silêncio entre eles, num pedido só. No áudio de 1 hora com 2 vozes, os trechos escolhidos pelo app somam 217 s. As palavras que faltam caem de 7,1% para 4,1%, as que sobram sobem de 3,9% para 4,7%, e os trechos pulados caem de 31 para 19, somando 72 s. Medido com o pedido real do app ao serviço, que respondeu em 4 s.
+- **Idioma errado** devolve texto vazio com resposta 200. Ruído puro e música também, sem texto inventado.
+- **Tempo do app:** 13 min para cada áudio de 1 hora em WASM, com os dois rodando ao mesmo tempo no i5-1240P.
+
+## Refazer os falantes na tela (25/12/2026)
+
+`diarize()` guarda as vozes e a árvore de fusões, que não depende do número de falantes. `segs.voz.separar(k, exemplos)` corta a árvore de novo e refaz os rótulos, e `buildTurns()` remonta os turnos. Num áudio de 1 hora com 1.562 janelas, cada troca de número levou de 0,7 a 1,2 s no Chrome, depois dos 9min41 da primeira passagem. O automático achou 6 falantes ali, com 181 palavras erradas; com 3 informados, foram 34 de 7.127.
+
+- **Correção como exemplo.** `calibrar()` prende as janelas das falas corrigidas à pessoa apontada, soma essas vozes ao grupo dela e redistribui as outras janelas até ninguém mudar de lugar. Começar o grupo só pelos exemplos foi testado e descartado: uma interrupção curta usada como segundo exemplo levava os erros de 15 para 454.
+- **Nome e voz.** `nomear()` faz cada grupo herdar a pessoa com quem mais coincide, para um nome escrito na tela não passar para outra voz quando o número muda.
+
+Palavras no falante errado, simulando alguém que corrige a pior fala e manda refazer:
+
+| Áudio | Ponto de partida | Antes | Após 1 correção |
+|---|---|---|---|
+| Sintético difícil, 3 vozes | automático achou 2 | 101 de 544 | 15 |
+| Sintético, 3 vozes | automático achou 2 | 58 de 174 | 7 |
+| Vozes reais, 3 vozes | 2 informados | 53 de 194 | 2 |
+| 1 h, 3 vozes | 2 informados | 2.228 de 7.127 | 40 |
+
+A correção não desfaz uma pessoa partida em dois grupos. No áudio de 1 hora em automático, cinco correções só baixaram os erros de 181 para 118. Nesse caso, escolha o número de falantes ou dê o mesmo nome aos dois.
+
 ## Não verificado
 
-Separação de falantes por frase em entrevista real, com todos no mesmo microfone. Áudio longo nos dois serviços externos e o aviso de voz sem texto em gravação real. O Small em WASM contra WebGPU numa placa dedicada, com os áudios de 25/12/2026. O large-v3-turbo em placa dedicada.
+Separação de falantes por frase em entrevista real, com todos no mesmo microfone. Separação de falantes em áudio de 2 horas no navegador. Áudio longo no OpenRouter e o aviso de voz sem texto em gravação real. O Small em WASM contra WebGPU numa placa dedicada, com os áudios de 25/12/2026. O large-v3-turbo em placa dedicada.
 
 ## Convenções
 
@@ -332,7 +367,7 @@ Na raiz, execute `py scripts/servir.py` ou `node scripts/servir.mjs` para testar
 1. Percorrer os cinco passos e verificar a validação de chave, áudio e confirmação de envio.
 2. Motor local em WebGPU e em WASM; trocar de modelo recarrega, repetir não.
 3. Verificar os dois modos externos, troca de chave, tempos dos trechos, histórico e exportação.
-4. Diarização ligada com `nspk=0` e com `nspk=2` num áudio de duas pessoas; renomear locutor; os 4 exports.
+4. Diarização ligada com `nspk=0` e com `nspk=2` num áudio de duas pessoas; renomear locutor; trocar o número de falantes no resultado, corrigir uma fala inteira e só uma frase, refazer e descartar; os 4 exports.
 5. Áudio longo (30 min ou mais): a aba não trava e a barra progride nas duas etapas.
 6. Máquina sem WebGPU: aviso no passo 2, opção desabilitada e o bloco "Sugestão para esta máquina" apontando base em WASM. Em máquina com GPU, o bloco deve dizer se há fp16 e o botão "Aplicar sugestão" deve aparecer só quando a escolha atual diverge da sugerida.
 7. Durante uma execução, arrastar arquivo, Enter no campo de URL e gravar não interferem.
@@ -340,6 +375,6 @@ Na raiz, execute `py scripts/servir.py` ou `node scripts/servir.mjs` para testar
 
 9. **Costura da segmentação, sem baixar modelo.** Em uma cópia de teste de `assets/diarization.js`, injete modelos simulados e passe o PCM sintético a `diarize(audio, nspk)`. O segmentador falso devolve `{logits:{dims:[1,F,7],data}}`, com `F = floor((n-991)/270)+1`. O modelo de embeddings falso lê o recorte para embutir a verdade. Use um callback de log na fábrica. Como controle, reduza `PERMS` a `[[0,1,2]]` e verifique a fragmentação e a perda de aproximadamente 2 s na emenda.
 
-Para medir a diarização fora do navegador, extraia o PCM com `ffmpeg -i entrada -ac 1 -ar 16000 -f f32le pcm.raw` e rode a função `agrupar()` contra ela em Node com o mesmo janelamento.
+Para medir a diarização fora do navegador, extraia o PCM com `ffmpeg -i entrada -ac 1 -ar 16000 -f f32le pcm.raw` e rode as funções `montarArvore()` e `cortar()` contra ela em Node com o mesmo janelamento.
 
 **Teste no navegador de verdade.** Node não executa WebGPU, e foi só abrindo o app no Chrome que apareceram o rótulo de tamanho congelado e a saída vazia do encoder fp16. Sirva com um estático qualquer e use a entrada por URL para carregar um clipe do próprio servidor, que exercita o mesmo caminho de um arquivo local sem depender de seletor de arquivo.

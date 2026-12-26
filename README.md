@@ -24,7 +24,7 @@ O D·Gravador é um projeto pessoal em desenvolvimento, distribuído sob licenç
 
 Para usar um serviço externo, crie uma chave pessoal no [GreenPT](https://account.greenpt.ai/) ou [OpenRouter](https://openrouter.ai/settings/keys), cole no passo 2 e confirme o destino no passo 5. Não há troca automática de serviço. Desative a diarização se o computador não comportar o pyannote. No OpenRouter, o pedido só aceita provedores que declaram não reter nem usar os dados, e falha se nenhum atender.
 
-Os modos externos enviam apenas o canal de áudio decodificado em WAV mono de 16 kHz, sem o nome original nem vídeo. O [GreenPT](https://docs.greenpt.ai/audio-prerecorded) recebe um único pedido. Uma hora em WAV ocupa cerca de 115 MB. O [OpenRouter](https://openrouter.ai/blog/tutorials/transcription-on-openrouter/) recebe trechos consecutivos de até três minutos. Os tempos são ajustados para o arquivo inteiro. Se houver falha, trechos já processados podem ter sido cobrados.
+Os modos externos enviam apenas o canal de áudio decodificado em WAV mono de 16 kHz, sem o nome original nem vídeo. O [GreenPT](https://docs.greenpt.ai/audio-prerecorded) recebe o áudio inteiro num pedido. Se ele pular trechos com voz, um segundo pedido leva só esses trechos, o que soma no máximo 25% ao custo, ou 1 minuto em áudios curtos. Gravação com volume muito baixo é amplificada na cópia enviada. Uma hora em WAV ocupa cerca de 115 MB. O [OpenRouter](https://openrouter.ai/blog/tutorials/transcription-on-openrouter/) recebe trechos consecutivos de até três minutos. Os tempos são ajustados para o arquivo inteiro. Se houver falha, trechos já processados podem ter sido cobrados.
 
 ## Modelos do modo Local
 
@@ -73,6 +73,16 @@ Não use `py -m http.server`: ele serve igual, mas sem os cabeçalhos. Para sabe
 Servir também é o que faz o **microfone** funcionar, porque o navegador só libera captura de áudio em `https://` ou `http://localhost`.
 
 Depois é só seguir os passos. Entrada por arquivo, arrastar e soltar, microfone ou URL direta. Saída em turnos por locutor na tela, com exportação em TXT, SRT, VTT, JSON e QDPX. Clique no nome de um locutor para renomeá-lo antes de exportar. Se a diarização dividir uma pessoa em dois locutores, dê o mesmo nome aos dois e eles viram um código só no QDPX.
+
+### Corrigir quem fala depois da transcrição
+
+A separação de falantes pode ser refeita na tela de resultados, sem transcrever de novo e sem custo.
+
+1. **Teste outro número** em **Falantes**. O texto se reorganiza, e a parcela da fala de cada pessoa ajuda a ver qual opção faz sentido.
+2. **Corrija uma fala** clicando no nome ao lado dela. Escolha outra pessoa ou **Alguém que não está na lista**. Se só uma parte for de outra pessoa, marque antes as frases dela.
+3. **Refaça as outras falas.** As falas corrigidas servem de exemplo de voz, e ficam sempre com quem você apontou.
+
+As vozes ficam na memória até você carregar outro áudio, transcrever de novo ou fechar a página. Depois disso, ainda dá para renomear e corrigir fala por fala.
 
 ## Exportações
 
@@ -192,6 +202,7 @@ As mudanças estão no [histórico](docs/CHANGELOG.md). A arquitetura, as mediç
 
 - **A costura das janelas de diarização é recente e não foi validada em gravação real.** Ela foi testada com dados fabricados de resposta conhecida e num clipe sintético de 2 minutos, mas não nas reuniões reais de 38 minutos. O sinal a observar é o número de trechos e a atribuição de locutor em trecho de atropelo.
 - Os serviços externos dependem de saldo, conectividade, limites de tamanho e disponibilidade do provedor. Confirme os termos vigentes antes de enviar áudio.
+- **O GreenPT pula frases inteiras sem avisar, mais em gravação com ruído e eco.** Em 1 hora de áudio com ruído leve, faltaram 7,1% das palavras, e 4,1% depois do reenvio dos trechos pulados. Os que sobram aparecem no log. Sem a diarização, o app não tem como descobrir esses trechos.
 - **O Whisper Small pode omitir frases inteiras.** Num áudio sintético difícil, com ruído, eco e falas sobrepostas, ele perdeu cerca de um quarto das palavras, tanto na CPU quanto na placa de vídeo. Confira o texto com a gravação, sobretudo quando o log avisar de cobertura baixa ou de voz sem texto.
 - **YouTube não é suportado.** O YouTube não entrega áudio a páginas de navegador. Baixe com `yt-dlp -x "URL"` e carregue o arquivo.
 - A diarização automática se apoia num limiar de distância entre vozes, então um participante que fala muito pouco pode ser absorvido por outro. Sempre que souber o número de falantes, informe.

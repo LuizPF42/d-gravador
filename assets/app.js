@@ -218,7 +218,7 @@ function syncCfg() {
   $('dec').closest('details').hidden = !local || tagarela;
   $('nspk').disabled = !S.diar;
   $('diarHelp').textContent = 'O pyannote separa as vozes neste dispositivo. Desative para evitar o download e o processamento local da diarização.' +
-    (S.engine === 'greenpt' ? ' Se a separação local falhar, o app usa os falantes identificados pelo GreenPT.' : '');
+    (S.engine === 'greenpt' ? ' Se a separação local falhar, o app usa os falantes identificados pelo GreenPT. É ela também que descobre os trechos que o GreenPT pulou.' : '');
   if (!local) {
     const r = REMOTOS[S.engine];
     $('keyLabel').textContent = 'Chave de API do ' + r.nome;
@@ -347,6 +347,10 @@ let enviarAoCompute = null, computeReady;
 
 let running = false, lastTurns = null, lastSecs = 0, result = null, names = {}, memWorker = '';
 let resultRecording = null, resultLabel = '';
+// Separação de falantes refeita na tela. `separavel` diz se o worker ainda tem as vozes.
+let separavel = false, refazendo = false, nspkAtual = 0, correcoes = [], cores = new Map();
+let correcaoNova = false;                          // há correção que as outras falas ainda não levaram em conta
+let editando = null;                               // { de, frases }: a fala aberta e as frases marcadas nela
 
 // Worker morto não ressuscita sozinho: sem recriar, uma falha deixava o app
 // inutilizável até recarregar a página, e como o PCM tinha sido transferido, nem
@@ -435,7 +439,8 @@ function aoFalharWorker(ev) {
     enviarAoCompute = null;
     log('O worker morreu três vezes. Parei de reiniciar para não ficar em laço. Recarregue a página ' +
         '(Ctrl+Shift+R) e tente um modelo menor.', 'err');
-    return terminou();
+    terminou();
+    return semVozes();
   }
   log('Worker sem mensagem costuma ser o navegador matando a thread por falta de memória.', 'warn');
   reiniciarWorker();
@@ -445,6 +450,7 @@ async function reiniciarWorker() {
   computeReady = iniciarCompute();
   const pronto = await computeReady;
   terminou();
+  semVozes();
   if (!pronto) return;
   log(`Reiniciado (${reinicios}/2) em modo ${modo}. Os modelos vão carregar de novo, mas já estão em cache.`, 'warn');
   if (sourceBlob) {                                // redecodifica em vez de manter cópia parada na memória
@@ -456,14 +462,18 @@ async function reiniciarWorker() {
 const aoReceber = e => {
   const d = e.data;
   if (d.t === 'pronto') { if (d.memoria) memWorker = d.memoria; }
+  else if (d.t === 'prog' && refazendo) $('falantes-status').textContent = d.label + (d.detalhe ? ': ' + d.detalhe : '');
   else if (d.t === 'prog') progress(d.canal, d.label, d.pct, d.detalhe);
   else if (d.t === 'log') log(d.m, d.cls);
   else if (d.t === 'live') $('live').textContent = d.text;
   else if (d.t === 'erro') { progress('asr', 'Erro', 0); log(d.m, 'err'); terminou(); }
+  else if (d.t === 'falantes') falantesRefeitos(d);
   else if (d.t === 'ok') {
     const c = cfg();
     if (d.tDiar) learnRate('diar', d.duration, d.tDiar);
     if (d.tAsr) learnRate(rateKey('asr', c), d.duration, d.tAsr);
+    separavel = !!d.separavel; nspkAtual = c.nspk;
+    correcoes = []; correcaoNova = false; editando = null; cores = new Map(); $('falantes-status').textContent = '';
     names = Object.create(null); lastTurns = d.turns; lastSecs = d.secs; lastCobertura = d.cobertura ?? 1;
     resultRecording = { blob: sourceBlob, name: audioName, duration: d.duration };
     resultLabel = nomeCurto(c);
@@ -481,7 +491,9 @@ const aoReceber = e => {
     terminou();
   }
 };
-function terminou() { running = false; $('run').disabled = !enviarAoCompute; }
+function terminou() { running = refazendo = false; $('run').disabled = !enviarAoCompute; }
+// Áudio novo ou worker reiniciado: o texto continua na tela, mas a separação não pode mais ser refeita.
+function semVozes() { separavel = false; if (lastTurns) render(); }
 
 // ---- passo 3: entrada de áudio -----------------------------------------------
 let audioDur = 0, audioName = '', sourceBlob = null;
@@ -517,6 +529,7 @@ async function decode(blob, name) {
   if (nc > 1) for (let i = 0; i < pcm.length; i++) pcm[i] /= nc;
   audioDur = pcm.length / SR; audioName = name; sourceBlob = blob;
   enviarAoCompute({ t: 'audio', pcm }, [pcm.buffer]);
+  semVozes();
   $('to4').disabled = false;
   $('fileinfo').innerHTML = `<b>${esc(name)}</b> · ${fmtDur(audioDur)} de áudio · ${MB(blob.size)}`;
   renderHist();                                    // já mostra execuções anteriores deste arquivo
@@ -625,7 +638,8 @@ function renderEst() {
     <p class="kv">Motor: <b>${esc(nomeMotor)}</b> · 1 arquivo · ${fmtDur(dur)} de áudio</p>
     <p class="kv"><b>Tempo estimado:</b> ${semHistorico ? 'Disponível após a primeira execução' : fmtDur(total)}</p>
     <p class="kv"><b>Custo estimado:</b> ${custo}</p>
-    <p class="help">${remoto ? 'Tempo e preço dependem do serviço e da conexão. Uma nova tentativa pode gerar outra cobrança.' :
+    <p class="help">${remoto ? 'Tempo e preço dependem do serviço e da conexão. Uma nova tentativa pode gerar outra cobrança.' +
+      (c.engine === 'greenpt' && c.diar ? ' Se o GreenPT pular trechos com voz, o app reenvia só esses trechos, uma vez. Isso soma no máximo 25% ao custo, ou 1 minuto em áudios curtos.' : '') :
       algumChute ? 'Estimativa inicial baseada no dispositivo.' : 'Baseado na velocidade medida nas execuções anteriores.'}</p>
     <details style="margin-top:12px"><summary>Detalhes do cálculo</summary>
       <table style="font-size:13px;border-collapse:collapse;margin-top:8px">
@@ -662,7 +676,7 @@ $('run').onclick = () => {
     if (!c.key) return aviso('Volte às configurações e informe a chave.');
     $('consent').checked = false;
   }
-  running = true;
+  running = true; separavel = false;
   $('run').disabled = true; $('log').textContent = ''; $('live').textContent = ''; $('out').hidden = true;
   $('livehint').hidden = c.engine !== 'local';
   limparProgresso();
@@ -735,23 +749,137 @@ function render() {
     ` · ${esc(resultLabel)}` +
     ` · cobertura <b style="color:${lastCobertura < 0.9 ? 'var(--warn)' : 'inherit'}">${(lastCobertura * 100).toFixed(0)}%</b>` +
     (modo !== 'worker módulo' ? ` · modo ${esc(modo)}` : '');
+  // A cor é da pessoa, e não da ordem na tela: refazer a separação não troca as cores de quem ficou.
+  for (const s of spks) if (!cores.has(s)) cores.set(s, SPK_COLORS[cores.size % SPK_COLORS.length]);
+  const corrigida = t => correcoes.some(c => c.de >= t.de && c.ate <= t.ate);
   $('turns').innerHTML = turns.map(t => `
     <div class="turn">
       <div>
-        ${t.speaker != null ? `<button class="spk" data-spk="${esc(t.speaker)}" title="Clique para renomear"
-            style="color:${SPK_COLORS[spks.indexOf(t.speaker) % SPK_COLORS.length]}">${esc(disp(t.speaker))}</button>` : ''}
+        ${t.speaker != null ? `<button class="spk" data-spk="${esc(t.speaker)}" data-de="${t.de}" title="Renomear ou corrigir quem fala"
+            aria-expanded="${editando?.de === t.de}" style="color:${cores.get(t.speaker)}">${esc(disp(t.speaker))}</button>` : ''}
         <div class="ts">${fmt(t.start)}–${fmt(t.end)}</div>
+        ${corrigida(t) ? '<div class="ts">corrigida</div>' : ''}
       </div>
-      <div>${esc(t.text)}</div>
+      <div>${editando?.de === t.de ? editorDe(t, spks) : esc(t.text)}</div>
     </div>`).join('');
+  renderFalantes(spks);
   $('out').hidden = false;
 }
+
+// ---- falantes: renomear, corrigir e refazer ------------------------------------
+const editorDe = (t, spks) => (t.frases.length > 1 ? t.frases.map((f, i) =>
+    `<span class="frase" role="button" tabindex="0" data-f="${i}" aria-pressed="${editando.frases.has(i)}">${esc(f.text.trim())}</span>`).join(' ')
+  : esc(t.text)) + `
+  <div class="editor">
+    <div class="kv"><b>Nome de ${esc(disp(t.speaker))} em toda a transcrição</b></div>
+    <div class="row"><input type="text" id="editor-nome" value="${esc(disp(t.speaker))}" aria-label="Nome do falante" autocomplete="off">
+      <button data-acao="nome">Salvar nome</button></div>
+    <div class="kv"><b>${editando.frases.size ? 'De quem são as frases marcadas?' : 'Esta fala é de outra pessoa?'}</b>
+      ${t.frases.length > 1 && !editando.frases.size ? 'Se for só uma parte, clique antes nas frases dela.' : ''}</div>
+    <div class="row">${spks.filter(s => s !== t.speaker).map(s =>
+      `<button class="ghost" data-acao="pessoa" data-id="${esc(s)}" style="color:${cores.get(s)}">${esc(disp(s))}</button>`).join('')}
+      <button class="ghost" data-acao="nova">Alguém que não está na lista</button>
+      <button class="link" data-acao="fechar">Fechar</button></div>
+  </div>`;
+
+function renderFalantes(spks) {
+  $('falantes').hidden = !separavel;
+  if (!separavel) return;
+  const opcoes = [0, 2, 3, 4, 5, 6];
+  if (!opcoes.includes(nspkAtual)) opcoes.push(nspkAtual);
+  $('falantes-opcoes').innerHTML = opcoes.sort((a, b) => a - b).map(n =>
+    `<button class="ghost" data-n="${n}" aria-pressed="${n === nspkAtual}">${n || 'Automático'}</button>`).join('');
+  // Quanto cada um falou é o jeito mais rápido de ver se a separação faz sentido.
+  const tempo = s => lastTurns.reduce((a, t) => a + (t.speaker === s ? t.end - t.start : 0), 0);
+  const total = spks.reduce((a, s) => a + tempo(s), 0) || 1;
+  $('falantes-tempo').innerHTML = spks.map(s =>
+    `<b style="color:${cores.get(s)}">${esc(disp(s))}</b> ${(tempo(s) / total * 100).toFixed(0)}% da fala`).join(' · ');
+  $('falantes-correcoes').hidden = !correcoes.length;
+  $('falantes-refazer').hidden = !correcaoNova;
+  $('falantes-refazer').textContent = correcoes.length === 1
+    ? 'Refazer as outras falas com esta correção' : `Refazer as outras falas com as ${correcoes.length} correções`;
+  document.querySelectorAll('#falantes button').forEach(b => { b.disabled = refazendo; });
+}
+
+function refazerFalantes(n) {
+  if (running || !separavel) return;
+  running = refazendo = true; nspkAtual = n; editando = null;
+  $('run').disabled = true;
+  $('falantes-status').textContent = 'Refazendo a separação.';
+  render();
+  enviarAoCompute({ t: 'falantes', nspk: n, fixas: correcoes });
+}
+function falantesRefeitos(d) {
+  terminou();
+  correcaoNova &&= !!d.erro;
+  if (d.erro) {
+    $('falantes-status').textContent = 'Não foi possível refazer a separação. ' + d.erro;
+    return render();
+  }
+  lastTurns = d.turns; result = { ...result, turns: d.turns };
+  const achados = new Set(d.turns.map(t => t.speaker)).size;
+  $('falantes-status').textContent = `Separação refeita com ${achados} falante(s).`
+    + (nspkAtual && achados < nspkAtual ? ` Você pediu ${nspkAtual}, mas as vozes não se dividem em mais grupos.` : '')
+    + (nspkAtual && achados > nspkAtual ? ` São mais que os ${nspkAtual} pedidos por causa das suas correções.` : '');
+  render();
+}
+
+// Uma fala corrigida fica com quem a pessoa apontou, mesmo quando a separação é refeita.
+// Com frases marcadas, só elas mudam, e o turno se divide em volta delas.
+function corrigirFala(t, quem) {
+  const partes = [];
+  t.frases.forEach((f, i) => {
+    const speaker = !editando.frases.size || editando.frases.has(i) ? quem : t.speaker, u = partes.at(-1);
+    if (u?.speaker === speaker) u.frases.push(f); else partes.push({ speaker, frases: [f] });
+  });
+  for (const p of partes) {
+    p.de = p.frases[0].de; p.ate = p.frases.at(-1).ate;
+    p.start = p.frases[0].start; p.end = Math.max(...p.frases.map(f => f.end));
+    p.text = p.frases.map(f => f.text).join('').trimStart();
+    if (p.speaker !== quem) continue;
+    correcoes = correcoes.flatMap(c => c.ate < p.de || c.de > p.ate ? [c] : [
+      ...(c.de < p.de ? [{ ...c, ate: p.de - 1, end: p.start }] : []),
+      ...(c.ate > p.ate ? [{ ...c, de: p.ate + 1, start: p.end }] : []),
+    ]);
+    correcoes.push({ de: p.de, ate: p.ate, start: p.start, end: p.end, speaker: quem });
+  }
+  lastTurns.splice(lastTurns.indexOf(t), 1, ...partes);
+  correcaoNova = true;
+  $('falantes-status').textContent = '';
+}
+
 $('turns').onclick = e => {
-  const el = e.target.closest('.spk');
-  if (!el) return;
-  const orig = el.dataset.spk, v = prompt('Nome do locutor:', disp(orig));
-  if (v != null && v.trim()) { names[orig] = v.trim(); render(); }
+  const el = e.target.closest('.spk'), acao = e.target.closest('[data-acao]')?.dataset.acao, frase = e.target.closest('.frase');
+  if (running) return;
+  if (frase) {
+    const i = +frase.dataset.f;
+    if (!editando.frases.delete(i)) editando.frases.add(i);
+    render();
+    return document.querySelector(`.frase[data-f="${i}"]`).focus();
+  }
+  if (!el && !acao) return;
+  const de = el ? +el.dataset.de : editando.de, t = lastTurns.find(t => t.de === de);
+  if (el) editando = editando?.de === de ? null : { de, frases: new Set() };
+  else {
+    if (acao === 'nome') { const v = $('editor-nome').value.trim(); if (v) names[t.speaker] = v; }
+    if (acao === 'pessoa') corrigirFala(t, e.target.closest('[data-id]').dataset.id);
+    if (acao === 'nova') corrigirFala(t, 'SPEAKER_' + (1 + Math.max(...[...cores.keys()].map(s => +s.match(/\d+/)?.[0] || 0))));
+    editando = null;
+  }
+  render();
+  if (editando) $('editor-nome').select();
+  else document.querySelector(`.spk[data-de="${de}"]`)?.focus();
 };
+$('turns').onkeydown = e => {
+  if (!editando) return;
+  const { de } = editando;
+  if (e.target.matches('.frase') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.target.click(); }
+  else if (e.key === 'Enter' && e.target.id === 'editor-nome') document.querySelector('[data-acao=nome]').click();
+  else if (e.key === 'Escape') { editando = null; render(); document.querySelector(`.spk[data-de="${de}"]`)?.focus(); }
+};
+$('falantes-opcoes').onclick = e => { const b = e.target.closest('[data-n]'); if (b) refazerFalantes(+b.dataset.n); };
+$('falantes-refazer').onclick = () => refazerFalantes(nspkAtual);
+$('falantes-descartar').onclick = () => { correcoes = []; refazerFalantes(nspkAtual); };
 
 self.configurarExportacao({
   $, fmt, fmtDur,

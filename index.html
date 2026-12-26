@@ -194,6 +194,19 @@
       <p class="help">Só na exportação para QualiLab. Substitui os nomes atribuídos aos falantes e as ocorrências exatas desses nomes no texto. Revise apelidos e outras informações identificáveis.</p>
       <div id="ficha" class="kv"></div>
       <p class="help" id="qdpx-status" role="status"></p>
+      <div id="falantes" hidden>
+        <div class="row">
+          <strong>Falantes</strong>
+          <div class="row" id="falantes-opcoes" role="group" aria-label="Número de falantes"></div>
+        </div>
+        <p class="kv" id="falantes-tempo"></p>
+        <p class="help">Teste outro número sem transcrever de novo e sem custo. Se uma fala estiver com a pessoa errada, clique no nome ao lado dela e corrija. A voz corrigida serve de exemplo para as outras falas.</p>
+        <div class="row" id="falantes-correcoes" hidden>
+          <button id="falantes-refazer"></button>
+          <button class="link" id="falantes-descartar">Descartar correções</button>
+        </div>
+        <p class="help" id="falantes-status" role="status"></p>
+      </div>
       <div id="turns"></div>
     </div>
     <div class="card" id="hist" hidden>

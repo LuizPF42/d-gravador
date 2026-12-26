@@ -44,7 +44,8 @@ self.configurarExportacao = ({ $, fmt, fmtDur, getResult }) => {
         cobertura: +coverage.toFixed(3), modo: mode, quando: new Date().toISOString(),
       },
       speakers: Object.fromEntries([...new Set(turns.map(t => t.speaker).filter(s => s != null))].map(s => [s, disp(s)])),
-      turns: turns.map(t => ({ ...t, name: t.speaker != null ? disp(t.speaker) : null })),
+      // `de`, `ate` e `frases` servem às correções da tela e não interessam fora dela.
+      turns: turns.map(({ de, ate, frases, ...t }) => ({ ...t, name: t.speaker != null ? disp(t.speaker) : null })),
     }, null, 2);
   }
 
