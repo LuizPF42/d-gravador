@@ -15,4 +15,12 @@ O [Transcritório](https://github.com/antrologos/Transcritorio), de Rogério Jer
 ## Dependências e modelos baixados em execução
 
 - [parakeet.js 1.4.4](https://github.com/ysdede/parakeet.js) e [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) são carregados por CDN sob suas licenças MIT.
-- Os pesos são baixados separadamente. Consulte as fichas de [Whisper Small](https://huggingface.co/onnx-community/whisper-small_timestamped), [TAGARELA v1 INT8](https://huggingface.co/alefiury/parakeet-tdt-0.6b-v3-ptBR-TAGARELA-onnx), [pyannote-segmentation-3.0](https://huggingface.co/onnx-community/pyannote-segmentation-3.0) e [WeSpeaker](https://huggingface.co/onnx-community/wespeaker-voxceleb-resnet34-LM) para suas atribuições e condições de uso.
+- Os modelos não fazem parte deste repositório. O navegador baixa cada um da página de origem, sem alteração.
+
+| Modelo | Autoria | Licença |
+|---|---|---|
+| [WeSpeaker ResNet34-LM, VoxCeleb](https://huggingface.co/onnx-community/wespeaker-voxceleb-resnet34-LM) | [Projeto WeSpeaker](https://github.com/wenet-e2e/wespeaker), distribuído pelo [pyannote](https://huggingface.co/pyannote/wespeaker-voxceleb-resnet34-LM) e convertido para ONNX pela onnx-community | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.pt-br), que acompanha o conjunto de dados VoxCeleb |
+| [TAGARELA v1 INT8](https://huggingface.co/alefiury/parakeet-tdt-0.6b-v3-ptBR-TAGARELA-onnx) | Conversão para ONNX de Alef Iury, a partir do ajuste de Alexandre Costa Ferro Filho sobre o Parakeet TDT 0.6B V3, da NVIDIA | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.pt-br) |
+| [pyannote-segmentation-3.0](https://huggingface.co/onnx-community/pyannote-segmentation-3.0) | [pyannote](https://huggingface.co/pyannote/segmentation-3.0), convertido para ONNX pela onnx-community | MIT |
+| [Whisper](https://huggingface.co/onnx-community/whisper-small_timestamped) nos tamanhos tiny, base, small e medium | [OpenAI](https://huggingface.co/openai/whisper-small), convertido para ONNX pela onnx-community | Apache-2.0 |
+| [Whisper large-v3-turbo](https://huggingface.co/onnx-community/whisper-large-v3-turbo_timestamped) | [OpenAI](https://huggingface.co/openai/whisper-large-v3-turbo), convertido para ONNX pela onnx-community | MIT |
